@@ -6,19 +6,19 @@
 import { useEffect, useState } from "preact/hooks";
 import { GRID_CHILD_KEYS, GRID_FRAME_KEYS, ancestors, areaRects, autoPlace, flexToGrid, gapCss, gridAlign, gridOf, gridPatch, inFlow, isFlex, isGrid, newId, parsePlacement, placementCss, placementSpan, planGrid, pxValue, round, siblingsOf, sizeWord, trackKind, trackLabel, tracksCss } from "./board-core.js";
 import { B, bset, commit, currentPage, node, notify, preview, select } from "./board-state.js";
-import { canvasEl, elOf, worldBox } from "./board-canvas.js";
-import { html } from "./controls.js";
+import { canvasEl, elOf, getCanvasRect, worldBox } from "./board-canvas.js";
+import { html, perFrame } from "./controls.js";
 import { Icon } from "./icons.js";
 import { openMenu } from "./menu.js";
 import { toast } from "./store.js";
-import { setFlex } from "./board.js";
+import { flexOps } from "./board.js";
 
 const sel = () => B.sel.filter((id) => node(id));
 const absolute = (n) => n?.style.position === "absolute" || n?.style.position === "fixed";
 const px = (v) => `${Math.round(v)}px`;
 const nulls = (keys) => Object.fromEntries(keys.map((k) => [k, null]));
 /** What a layer loses when it stops being placed by hand or by flex. */
-const UNPLACED = { position: null, left: null, top: null, right: null, bottom: null, flexGrow: null, flexShrink: null, flexBasis: null, flex: null, order: null };
+const UNPLACED = { position: null, left: null, top: null, right: null, bottom: null, inset: null, flexGrow: null, flexShrink: null, flexBasis: null, flex: null, order: null };
 
 /** How a frame lays out its layers: "free" (where they're put), "flex" or "grid". */
 export const layoutOf = (n) => (isGrid(n) ? "grid" : isFlex(n) ? "flex" : "free");
@@ -124,7 +124,7 @@ export function fromGridOps(id, to) {
     for (const c of kids) {
       const cb = boxes[c];
       if (!cb) continue;
-      ops.push({ op: "set", id: c, style: { ...clearKid, alignSelf: null, position: "absolute", left: px(cb.x - fb.x - bl), top: px(cb.y - fb.y - bt), width: px(cb.width), height: node(c).type === "text" ? node(c).style.height ?? null : px(cb.height) } });
+      ops.push({ op: "set", id: c, style: { ...clearKid, alignSelf: null, position: "absolute", left: px(cb.x - fb.x - bl), top: px(cb.y - fb.y - bt), right: null, bottom: null, inset: null, width: px(cb.width), height: node(c).type === "text" ? node(c).style.height ?? null : px(cb.height) } });
     }
     return ops;
   }
@@ -154,20 +154,14 @@ export function fromGridOps(id, to) {
 export function setLayout(ids, kind) {
   const frames = ids.filter((id) => node(id)?.type === "frame" && layoutOf(node(id)) !== kind);
   if (!frames.length) return;
-  // Free and flex swap as they always have.
-  if (kind !== "grid" && frames.every((id) => !isGrid(node(id)))) return frames.forEach((id) => setFlex(id, kind === "flex"));
   const ops = [];
   for (const id of frames) {
     const now = layoutOf(node(id));
-    const more = kind === "grid" ? toGridOps(id) : now === "grid" ? fromGridOps(id, kind) : null;
-    if (more === null && (kind === "grid" || now === "grid")) return;
-    if (more) ops.push(...more);
-    else if (now !== "grid") {
-      // Free ↔ flex among frames being made grids too: flex on, measured by the same rules.
-      ops.push({ op: "set", id, style: { display: kind === "flex" ? "flex" : null, flexDirection: kind === "flex" ? node(id).style.flexDirection ?? "column" : null } });
-    }
+    const more = kind === "grid" ? toGridOps(id) : now === "grid" ? fromGridOps(id, kind) : flexOps(id, kind === "flex");
+    if (more === null) return;
+    ops.push(...more);
   }
-  commit(ops, { label: kind === "grid" ? "Grid" : kind === "flex" ? "Add flex" : "Free layout" });
+  if (ops.length) commit(ops, { label: kind === "grid" ? "Grid" : kind === "flex" ? "Add flex" : "Free layout" });
 }
 
 /** ⇧G: the selected frame becomes a grid; anything else is wrapped in one. */
@@ -203,7 +197,11 @@ export function wrapInGrid() {
   if (plan.columns.some((t) => t.endsWith("px"))) style.justifyContent = "start";
   if (!flowing) {
     const pb = parent ? worldBox(parent) : { x: 0, y: 0 };
-    Object.assign(style, parent ? { position: "absolute" } : {}, { left: px(minX - pb.x), top: px(minY - pb.y) });
+    const pel = parent ? elOf(parent) : null;
+    const pcs = pel ? getComputedStyle(pel) : null;
+    const bl = pcs ? parseFloat(pcs.borderLeftWidth) || 0 : 0;
+    const bt = pcs ? parseFloat(pcs.borderTopWidth) || 0 : 0;
+    Object.assign(style, parent ? { position: "absolute" } : {}, { left: px(minX - pb.x - bl), top: px(minY - pb.y - bt) });
   }
   const ops = [{ op: "add", nodes: { [id]: { id, type: "frame", name: "Grid", parent, style, children: [] } }, ids: [id], parent, page: parent ? undefined : currentPage().id, index: sibs.indexOf(ordered[0]) }];
   [...plan.order, ...ordered.filter((x) => !plan.order.includes(x))].forEach((x, k) => {
@@ -238,6 +236,12 @@ function followTracks(id, axis, map, widen) {
     const p = parsePlacement(k.style[key]);
     if (typeof p.start !== "number" || p.start < 1) continue;
     const start = map(p.start);
+    // Preserve full-span `1 / -1` (or `N / -1`) placements instead of collapsing them to `span 1`.
+    if (p.end === -1) {
+      const next = placementCss({ start: start ?? p.start, end: -1 });
+      if (next !== k.style[key]) ops.push({ op: "set", id: c, style: { [key]: next } });
+      continue;
+    }
     let span = placementSpan(p);
     if (widen) span = widen(p.start, span);
     const next = placementCss({ start: start ?? p.start, span: Math.max(1, span) });
@@ -352,19 +356,38 @@ export function changeGrids(ids, make, opts) {
 // ---------------------------------------------------------------------------------------------
 // Where a grid is drawn: its tracks as the browser worked them out, in screen px over the canvas.
 
+let gridGeoCache = null;
+
 /** A grid frame's tracks as drawn: content box, columns and rows ({a, b} edges and px size), gaps. */
 export function gridGeometry(id) {
   const n = node(id);
   const el = elOf(id);
   const cv = canvasEl.current;
   if (!n || !isGrid(n) || !el || !cv) return null;
+  const v = B.view;
+  const c = getCanvasRect();
+  if (
+    !B.dragging &&
+    gridGeoCache &&
+    gridGeoCache.id === id &&
+    gridGeoCache.nodeRef === n &&
+    gridGeoCache.el === el &&
+    gridGeoCache.vx === v.x &&
+    gridGeoCache.vy === v.y &&
+    gridGeoCache.vz === v.z &&
+    gridGeoCache.cl === c.left &&
+    gridGeoCache.ct === c.top &&
+    gridGeoCache.cw === c.width &&
+    gridGeoCache.ch === c.height
+  ) {
+    return gridGeoCache.geo;
+  }
   const cs = getComputedStyle(el);
   if (!/grid/.test(cs.display)) return null;
   const r = el.getBoundingClientRect();
-  const c = cv.getBoundingClientRect();
-  const z = B.view.z;
-  const f = (v) => parseFloat(v) || 0;
-  const sizes = (v) => (v && v !== "none" ? v.replace(/\[[^\]]*\]/g, " ").trim().split(/\s+/).filter(Boolean).map(f) : []);
+  const z = v.z;
+  const f = (val) => parseFloat(val) || 0;
+  const sizes = (val) => (val && val !== "none" ? val.replace(/\[[^\]]*\]/g, " ").trim().split(/\s+/).filter(Boolean).map(f) : []);
   const innerW = el.clientWidth - f(cs.paddingLeft) - f(cs.paddingRight);
   const innerH = el.clientHeight - f(cs.paddingTop) - f(cs.paddingBottom);
   const colGap = f(cs.columnGap);
@@ -394,7 +417,7 @@ export function gridGeometry(id) {
   const cols = lay(sizes(cs.gridTemplateColumns), colGap, innerW, cs.justifyContent).map((t) => ({ a: x0 + t.start * z, b: x0 + (t.start + t.size) * z, size: t.size }));
   const rows = lay(sizes(cs.gridTemplateRows), rowGap, innerH, cs.alignContent).map((t) => ({ a: y0 + t.start * z, b: y0 + (t.start + t.size) * z, size: t.size }));
   const explicit = (l, drawn) => (l.raw || l.tracks.some((t) => t.auto) ? drawn : l.tracks.length);
-  return {
+  const geo = {
     id,
     z,
     model,
@@ -407,6 +430,8 @@ export function gridGeometry(id) {
     explicitCols: explicit(model.columns, cols.length),
     explicitRows: explicit(model.rows, rows.length),
   };
+  gridGeoCache = { id, nodeRef: n, el, vx: v.x, vy: v.y, vz: v.z, cl: c.left, ct: c.top, cw: c.width, ch: c.height, geo };
+  return geo;
 }
 
 /** The track (0-based) a point falls in: gaps go to the nearer side. */
@@ -429,8 +454,8 @@ export function childCell(cid, geo) {
   const c = canvasEl.current.getBoundingClientRect();
   const r = el?.getBoundingClientRect();
   const fromBox = (tracks, edge) => trackAt(tracks, edge) + 1;
-  const column = typeof pc.start === "number" && pc.start > 0 ? pc.start : r ? fromBox(geo.cols, r.left - c.left + 1) : 1;
-  const row = typeof pr.start === "number" && pr.start > 0 ? pr.start : r ? fromBox(geo.rows, r.top - c.top + 1) : 1;
+  const column = typeof pc.start === "number" && pc.start > 0 ? pc.start : r ? fromBox(geo.cols, r.left - c.left + Math.min(r.width / 2, 8)) : 1;
+  const row = typeof pr.start === "number" && pr.start > 0 ? pr.start : r ? fromBox(geo.rows, r.top - c.top + Math.min(r.height / 2, 8)) : 1;
   return { column, row, columnSpan: placementSpan(pc), rowSpan: placementSpan(pr), explicit: typeof pc.start === "number" || typeof pr.start === "number" };
 }
 
@@ -469,7 +494,7 @@ export function gridDrop(gridId, clientX, clientY, moving = null, spans = null) 
   const kids = gridKids(gridId).filter((c) => c !== moving);
   const mine = moving ? node(moving) : null;
   const span = spans ?? (mine ? { columnSpan: placementSpan(parsePlacement(mine.style.gridColumn)), rowSpan: placementSpan(parsePlacement(mine.style.gridRow)) } : { columnSpan: 1, rowSpan: 1 });
-  const columns = Math.max(1, geo.explicitCols || geo.cols.length);
+  const columns = Math.max(1, geo.cols.length, geo.explicitCols);
   let column = trackAt(geo.cols, x) + 1;
   let row = trackAt(geo.rows, y) + 1;
   // Below the last row: a new one (rows come as they're needed).
@@ -486,29 +511,64 @@ export function gridDrop(gridId, clientX, clientY, moving = null, spans = null) 
     return Boolean(s.gridArea) || typeof parsePlacement(s.gridColumn).start === "number" || typeof parsePlacement(s.gridRow).start === "number";
   };
   const free = { ...UNPLACED, gridArea: null };
-  // A grid that places its layers itself: the place in the order that puts this one in that cell.
+  // A grid that places its layers itself: find the insertion index in O(K) instead of O(K^2).
   if (!kids.some(pinned) && kids.length <= 300) {
     const spansOf = (c) => ({ columnSpan: Math.min(columns, placementSpan(parsePlacement(node(c).style.gridColumn))), rowSpan: placementSpan(parsePlacement(node(c).style.gridRow)) });
     const transpose = g.flow === "column";
     const count = transpose ? Math.max(1, geo.explicitRows || geo.rows.length) : columns;
-    for (let k = 0; k <= kids.length; k++) {
-      const seq = [...kids.slice(0, k).map(spansOf), { columnSpan, rowSpan: span.rowSpan }, ...kids.slice(k).map(spansOf)];
-      const placed = autoPlace(transpose ? seq.map((s) => ({ columnSpan: s.rowSpan, rowSpan: s.columnSpan })) : seq, count, g.dense);
-      const at = transpose ? { column: placed[k].row, row: placed[k].column } : placed[k];
-      if (at.column === column && at.row === row) {
-        const index = k < kids.length ? list.indexOf(kids[k]) : list.length;
-        const style = { ...free, gridColumn: placementCss({ span: columnSpan }), gridRow: placementCss({ span: span.rowSpan }) };
-        return { grid: gridId, cell, rect, index, style, reorder: true };
+    const baseSeq = kids.map((c) => {
+      const s = spansOf(c);
+      return transpose ? { columnSpan: s.rowSpan, rowSpan: s.columnSpan } : s;
+    });
+    const inserted = transpose ? { columnSpan: span.rowSpan, rowSpan: columnSpan } : { columnSpan, rowSpan: span.rowSpan };
+    const basePlaced = autoPlace(baseSeq, count, g.dense);
+    const targetMaj = transpose ? column : row;
+    const targetMin = transpose ? row : column;
+    let guess = kids.length;
+    for (let i = 0; i < basePlaced.length; i++) {
+      const p = basePlaced[i];
+      if (p.row > targetMaj || (p.row === targetMaj && p.column >= targetMin)) {
+        guess = i;
+        break;
       }
     }
+    const candidates = [guess];
+    if (guess > 0) candidates.push(guess - 1);
+    if (guess < kids.length) candidates.push(guess + 1);
+    const tryK = (k) => {
+      const seq = [...baseSeq.slice(0, k), inserted, ...baseSeq.slice(k)];
+      const placed = autoPlace(seq, count, g.dense);
+      const at = transpose ? { column: placed[k].row, row: placed[k].column } : placed[k];
+      return at.column === column && at.row === row;
+    };
+    let hitK = -1;
+    for (const k of candidates) {
+      if (tryK(k)) {
+        hitK = k;
+        break;
+      }
+    }
+    if (hitK < 0 && (g.dense || baseSeq.some((s) => s.columnSpan > 1 || s.rowSpan > 1))) {
+      for (let k = 0; k <= kids.length; k++) {
+        if (candidates.includes(k)) continue;
+        if (tryK(k)) {
+          hitK = k;
+          break;
+        }
+      }
+    }
+    if (hitK >= 0) {
+      const index = hitK < kids.length ? list.indexOf(kids[hitK]) : list.length;
+      const style = { ...free, gridColumn: placementCss({ span: columnSpan }), gridRow: placementCss({ span: span.rowSpan }) };
+      return { grid: gridId, cell, rect, index, style, reorder: true };
+    }
   }
-  // Pinned to the cell; one pinned there already takes the moving layer's old cell.
+  // Pinned to the cell; whatever sits in that cell swaps into the moving layer's old cell.
   const style = { ...free, gridColumn: placementCss({ start: column, span: columnSpan }), gridRow: placementCss({ start: row, span: span.rowSpan }) };
   let swap = null;
   if (mine && sameParent && kids.some(pinned)) {
     const old = childCell(moving, geo);
     const there = kids.find((c) => {
-      if (!pinned(c)) return false;
       const k = childCell(c, geo);
       return column >= k.column && column < k.column + k.columnSpan && row >= k.row && row < k.row + k.rowSpan;
     });
@@ -518,6 +578,84 @@ export function gridDrop(gridId, clientX, clientY, moving = null, spans = null) 
     }
   }
   return { grid: gridId, cell, rect, style, swap, reorder: false };
+}
+
+/** Plan a multi-layer drop onto a CSS grid at (clientX, clientY), optionally from a starting grab point inside the same grid. */
+export function gridManyDrop(gridId, clientX, clientY, ids, fromClient = null) {
+  const geo = gridGeometry(gridId);
+  if (!geo) return null;
+  const cv = canvasEl.current.getBoundingClientRect();
+  const columns = Math.max(1, geo.cols.length, geo.explicitCols);
+  const targetCol = Math.min(columns, trackAt(geo.cols, clientX - cv.left) + 1);
+  let targetRow = trackAt(geo.rows, clientY - cv.top) + 1;
+  const last = geo.rows[geo.rows.length - 1];
+  if (last && clientY - cv.top > last.b + Math.max(geo.rowGap, 6) && geo.model.flow === "row") targetRow = geo.rows.length + 1;
+  const rect = cellRect(geo, { column: targetCol, row: targetRow, columnSpan: 1, rowSpan: 1 });
+  const pinned = (c) => {
+    const s = node(c)?.style ?? {};
+    return Boolean(s.gridArea) || typeof parsePlacement(s.gridColumn).start === "number" || typeof parsePlacement(s.gridRow).start === "number";
+  };
+  const others = gridKids(gridId).filter((c) => !ids.includes(c));
+  const sameGrid = ids.every((id) => node(id)?.parent === gridId);
+  if (sameGrid && fromClient && (others.some(pinned) || ids.some(pinned))) {
+    const fromCol = Math.min(columns, trackAt(geo.cols, fromClient.x - cv.left) + 1);
+    const fromRow = trackAt(geo.rows, fromClient.y - cv.top) + 1;
+    const dCol = targetCol - fromCol;
+    const dRow = targetRow - fromRow;
+    const placements = ids.map((id) => {
+      const cur = childCell(id, geo);
+      const col = Math.max(1, Math.min(Math.max(1, columns - cur.columnSpan + 1), cur.column + dCol));
+      const row = Math.max(1, cur.row + dRow);
+      return { id, col, row, columnSpan: cur.columnSpan, rowSpan: cur.rowSpan };
+    });
+    return { grid: gridId, rect, mode: "shift", placements };
+  }
+  const list = (node(gridId)?.children ?? []).filter((c) => !ids.includes(c));
+  const spansOf = (c) => ({ columnSpan: Math.min(columns, placementSpan(parsePlacement(node(c).style.gridColumn))), rowSpan: placementSpan(parsePlacement(node(c).style.gridRow)) });
+  const transpose = geo.model.flow === "column";
+  const count = transpose ? Math.max(1, geo.rows.length, geo.explicitRows) : columns;
+  const baseSeq = others.map((c) => {
+    const s = spansOf(c);
+    return transpose ? { columnSpan: s.rowSpan, rowSpan: s.columnSpan } : s;
+  });
+  const basePlaced = autoPlace(baseSeq, count, geo.model.dense);
+  const targetMaj = transpose ? targetCol : targetRow;
+  const targetMin = transpose ? targetRow : targetCol;
+  let guess = others.length;
+  for (let i = 0; i < basePlaced.length; i++) {
+    const p = basePlaced[i];
+    if (p.row > targetMaj || (p.row === targetMaj && p.column >= targetMin)) {
+      guess = i;
+      break;
+    }
+  }
+  const candidates = [guess];
+  if (guess > 0) candidates.push(guess - 1);
+  if (guess < others.length) candidates.push(guess + 1);
+  let index = list.length;
+  const tryK = (k) => {
+    const seq = [...baseSeq.slice(0, k), { columnSpan: 1, rowSpan: 1 }, ...baseSeq.slice(k)];
+    const placed = autoPlace(seq, count, geo.model.dense);
+    const at = transpose ? { column: placed[k].row, row: placed[k].column } : placed[k];
+    if (at.column === targetCol && at.row === targetRow) {
+      index = k < others.length ? list.indexOf(others[k]) : list.length;
+      return true;
+    }
+    return false;
+  };
+  let found = false;
+  for (const k of candidates) {
+    if (tryK(k)) {
+      found = true;
+      break;
+    }
+  }
+  if (!found && (geo.model.dense || baseSeq.some((s) => s.columnSpan > 1 || s.rowSpan > 1))) {
+    for (let k = 0; k <= others.length; k++) {
+      if (!candidates.includes(k) && tryK(k)) break;
+    }
+  }
+  return { grid: gridId, rect, mode: "order", index };
 }
 
 /** The steps a drop makes: the layer into its place, pinned or in order, and a swap if there's one. */
@@ -571,10 +709,19 @@ export const intoGridStyle = (s) => {
 // ---------------------------------------------------------------------------------------------
 // Dragging on a grid: a layer's edge across cells (its span), and the line between two tracks.
 
-function follow(e, kind, { move, up }) {
+function follow(e, kind, { move, up, cancel }) {
   const x0 = e.clientX;
   const y0 = e.clientY;
   let live = false;
+  let done = false;
+  const cleanup = () => {
+    removeEventListener("pointermove", onMove);
+    removeEventListener("pointerup", onUp);
+    removeEventListener("pointercancel", onCancel);
+    removeEventListener("blur", onCancel);
+    removeEventListener("keydown", onKey, true);
+    B.dragging = null;
+  };
   const onMove = (ev) => {
     if (!live && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 2) return;
     if (!live) B.dragging = kind;
@@ -582,14 +729,32 @@ function follow(e, kind, { move, up }) {
     move(ev);
   };
   const onUp = (ev) => {
-    removeEventListener("pointermove", onMove);
-    removeEventListener("pointerup", onUp);
-    B.dragging = null;
+    if (done) return;
+    done = true;
+    cleanup();
     up(ev, live);
     notify();
   };
+  const onCancel = (ev) => {
+    if (done) return;
+    done = true;
+    cleanup();
+    if (cancel) cancel(ev);
+    else up(ev, false);
+    notify();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape" && live) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onCancel(ev);
+    }
+  };
   addEventListener("pointermove", onMove);
   addEventListener("pointerup", onUp);
+  addEventListener("pointercancel", onCancel);
+  addEventListener("blur", onCancel);
+  addEventListener("keydown", onKey, true);
 }
 
 /**
@@ -666,9 +831,16 @@ export function resizeInGrid(e, id, h) {
     },
     up: (ev, moved) => {
       bset({ drop: null });
-      if (!moved || !ops.length) return notify();
+      if (!moved || !ops.length) {
+        B.board = base;
+        return notify();
+      }
       B.board = base;
       commit(ops, { label: "Resize" });
+    },
+    cancel: () => {
+      bset({ drop: null });
+      B.board = base;
     },
   });
   return true;
@@ -706,9 +878,15 @@ function dragLine(e, gridId, axis, i) {
       preview(base, ops);
     },
     up: (ev, moved) => {
-      if (!moved || !ops.length) return notify();
+      if (!moved || !ops.length) {
+        B.board = base;
+        return notify();
+      }
       B.board = base;
       commit(ops, { label: "Resize track" });
+    },
+    cancel: () => {
+      B.board = base;
     },
   });
 }
@@ -789,19 +967,23 @@ export function GridOverlay() {
   // Which track the pointer is over (inside the grid or on a header): its size shows.
   useEffect(() => {
     if (!id) return;
-    const onMove = (e) => {
+    const handleMove = perFrame((clientX, clientY, targetEl) => {
       const g = gridGeometry(id);
-      const c = canvasEl.current?.getBoundingClientRect();
-      if (!g || !c) return;
-      const x = e.clientX - c.left;
-      const y = e.clientY - c.top;
+      const c = getCanvasRect();
+      if (!g || !c.width) return;
+      const x = clientX - c.left;
+      const y = clientY - c.top;
       const inside = x >= g.content.x && x <= g.content.x + g.content.width && y >= g.content.y && y <= g.content.y + g.content.height;
-      const head = e.target?.closest?.("[data-track]");
+      const head = targetEl?.closest?.("[data-track]");
       const next = head ? `${head.dataset.axis}:${head.dataset.track}` : inside && !B.dragging ? `cell:${trackAt(g.cols, x)}:${trackAt(g.rows, y)}` : null;
       setHot((h) => (h === next ? h : next));
+    });
+    const onMove = (e) => handleMove(e.clientX, e.clientY, e.target);
+    addEventListener("pointermove", onMove, { passive: true });
+    return () => {
+      handleMove.cancel();
+      removeEventListener("pointermove", onMove);
     };
-    addEventListener("pointermove", onMove);
-    return () => removeEventListener("pointermove", onMove);
   }, [id]);
   if (!geo || geo.box.width < 6 || geo.box.height < 6) return null;
   const { cols, rows, content } = geo;

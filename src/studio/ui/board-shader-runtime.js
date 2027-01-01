@@ -3,14 +3,18 @@
 // takes in headless Chrome. It is a plain script (it sets globalThis.BoardShaders), so a page can
 // carry it inline; the Studio imports it as a module.
 //
-// How it draws: one WebGL context for every shader layer on the page (browsers allow about 16), on a
+// How it draws: one WebGL context for every shader on the page (browsers allow about 16), on a
 // canvas of its own that's never shown. Each layer is drawn there in turn, at the size it shows,
 // and copied into the layer's own canvas (a 2D one, which browsers don't limit). So a layer is an
 // ordinary element: it's placed, rotated, rounded, blended and masked by CSS like any other.
 //
 // What it saves: layers off screen aren't drawn; while the view is panned or zoomed they're drawn
-// at half the resolution; never more than 2 pixels per CSS pixel while playing. With Reduce Motion
-// on, every shader is a still. A frame-time guard times each layer's drawing now and then (by
+// at half the resolution; never more than 2 pixels per CSS pixel while playing. Not everything on
+// screen plays at once: the biggest shader in view does, and the next ones only while they fit a
+// budget of pixels a frame (four at most); one too small on screen to be worth moving holds its
+// frame, and what's being worked on (the Studio's selection, a tile under the pointer) always plays.
+// Playing ones are drawn 30 times a second: they move slowly. With Reduce Motion on, every shader
+// is a still. A frame-time guard times each layer's drawing now and then (by
 // waiting for the graphics card to finish it): one that's too slow is drawn smaller, then stopped
 // at its still, and says so.
 //
@@ -49,6 +53,16 @@
     budget: 24,
     /** Write on a layer that was too slow to play. */
     badges: true,
+    /** Frames a second a playing shader is drawn at: they move slowly, so 30 looks like 60 and costs half. */
+    fps: 30,
+    /** Device pixels drawn a frame by the shaders playing together, at most: the biggest on screen always plays, the next ones while they fit. */
+    pixelBudget: 4.5e6,
+    /** How many play at once, at most. */
+    maxPlaying: 4,
+    /** Smaller than this on screen (its shorter side, CSS px), a shader holds its frame: motion at thumbnail size isn't worth drawing. */
+    minPlaySide: 120,
+    /** Whether a layer is being worked on (given its data-layer): it plays, whatever its size. The Studio's selection. */
+    focus: () => false,
     /** Told when a layer starts playing, pauses, fails or is stopped as too slow: (canvas, state). */
     onState: null,
   };
@@ -56,6 +70,7 @@
   let gl = null;
   let glc = null;
   let gl2 = false;
+  let timerExt = null;
   let tried = false;
   let contexts = 0;
   const programs = new Map();
@@ -64,11 +79,14 @@
   let raf = 0;
   let frameNo = 0;
   let serial = 0;
+  let shaderGen = 0;
   let io = null;
   let ioRoot = null;
   let ro = null;
   let movingUntil = 0;
   let wasMoving = false;
+  /** The frame the layers to play were last chosen at (-Infinity: choose again now). */
+  let planAt = -Infinity;
   const PIXEL = new Uint8Array(4);
 
   const mq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -95,9 +113,11 @@
     try {
       gl = glc.getContext("webgl2", attrs);
       gl2 = Boolean(gl);
+      timerExt = gl2 ? gl.getExtension("EXT_disjoint_timer_query_webgl2") : null;
       if (!gl) gl = glc.getContext("webgl", attrs) || glc.getContext("experimental-webgl", attrs);
     } catch {
       gl = null;
+      timerExt = null;
     }
     if (!gl) return null;
     contexts++;
@@ -287,6 +307,7 @@
       this.strikes = 0;
       this.probes = 0;
       this.probeAt = 0;
+      this.pendingQuery = null;
       this.slow = false;
       this.state = "";
       this.cssW = canvas.clientWidth;
@@ -299,6 +320,10 @@
       this.base = 0;
       this.since = now();
       this.data = null;
+      /** Held at a frame (it would play, but others take the budget, or it's too small to see move). */
+      this.held = false;
+      this.heldAt = 0;
+      this.lastDraw = 0;
     }
     set(data) {
       const d = data || {};
@@ -313,9 +338,10 @@
         this.base = time;
         this.since = now();
       } else if (num(was.speed, 1) !== speed) {
-        this.base = this.shown();
+        this.base = this.held ? this.heldAt : this.shown();
         this.since = now();
       }
+      if (this.held) this.heldAt = this.base;
       this.speed = speed;
       this.time = time;
       this.paused = paused;
@@ -338,6 +364,10 @@
     }
     plays() {
       return opts.mode === "live" && !this.paused && !reduce && !this.slow && this.speed !== 0;
+    }
+    /** Playing now: it would play, and it isn't held. */
+    live() {
+      return this.plays() && !this.held;
     }
     resolve() {
       const u = (this.data && this.data.uniforms) || {};
@@ -398,10 +428,14 @@
     const dpr = G.devicePixelRatio || 1;
     let zoom = 1;
     try {
-      zoom = still ? 1 : Math.max(0.01, Number(opts.zoom()) || 1);
+      zoom = still || L.data?.fixedZoom ? 1 : Math.max(0.01, Number(opts.zoom()) || 1);
     } catch {}
     let ratio = still ? Math.min(dpr, 4) : Math.min(dpr, opts.maxRatio) * zoom * L.quality;
-    if (moving && !still) ratio *= 0.5;
+    const shouldHalve = Boolean(moving && !still && !L.data?.fixedZoom && L.live());
+    if (shouldHalve) {
+      ratio *= 0.5;
+      L.wasHalved = true;
+    }
     const side = still ? 4096 : 2560;
     const area = still ? 16e6 : 4.2e6;
     ratio = Math.min(ratio, side / cw, side / ch, Math.sqrt(area / (cw * ch)));
@@ -461,8 +495,11 @@
       glc.width = Math.min(8192, Math.max(glc.width, 2 ** Math.ceil(Math.log2(w))));
       glc.height = Math.min(8192, Math.max(glc.height, 2 ** Math.ceil(Math.log2(h))));
     }
-    const plays = L.plays();
-    const t = plays ? L.shown() : L.time;
+    const plays = L.live();
+    const t = plays ? L.shown() : L.held ? L.heldAt : L.time;
+    g.disable(g.BLEND);
+    g.enable(g.SCISSOR_TEST);
+    g.scissor(0, 0, w, h);
     g.viewport(0, 0, w, h);
     g.useProgram(e.prog);
     for (const [name, u] of e.uniforms) {
@@ -471,31 +508,60 @@
       else if (name === "uPx") g.uniform1f(u.loc, L.ratio);
       else setUniform(g, u, L.values[name], L.ratio);
     }
-    // Now and then (not on its first frames, while the card readies the program), time it.
+    // Poll any pending asynchronous WebGL2 GPU timer query (zero CPU-GPU pipeline stall).
+    if (L.pendingQuery && timerExt && gl2) {
+      const avail = g.getQueryParameter(L.pendingQuery, g.QUERY_RESULT_AVAILABLE);
+      const disjoint = g.getParameter(timerExt.GPU_DISJOINT_EXT);
+      if (avail) {
+        const ns = disjoint ? -1 : g.getQueryParameter(L.pendingQuery, g.QUERY_RESULT);
+        g.deleteQuery(L.pendingQuery);
+        L.pendingQuery = null;
+        if (ns >= 0) measured(L, ns / 1e6);
+      }
+    }
     const probe = plays && L.drawn >= 2 && frameNo >= L.probeAt;
-    const t0 = probe ? now() : 0;
+    const useAsyncTimer = Boolean(probe && timerExt && gl2 && opts.budget >= 5 && !L.pendingQuery);
+    // Avoid blocking gl.readPixels CPU-GPU pipeline stalls in normal operation; keep sync probe only when a strict test budget (<5ms) requests it.
+    const useSyncProbe = Boolean(probe && !useAsyncTimer && !L.pendingQuery && opts.budget < 5);
+    const t0 = useSyncProbe ? now() : 0;
+    let q = null;
+    if (useAsyncTimer) {
+      q = g.createQuery();
+      g.beginQuery(timerExt.TIME_ELAPSED_EXT, q);
+    }
     g.clearColor(0, 0, 0, 0);
     g.clear(g.COLOR_BUFFER_BIT);
     g.drawArrays(g.TRIANGLES, 0, 3);
-    if (probe) {
+    if (q) {
+      g.endQuery(timerExt.TIME_ELAPSED_EXT);
+      L.pendingQuery = q;
+      L.probeAt = frameNo + (L.probes < 5 ? 3 : 60 + (L.id % 13));
+    } else if (useSyncProbe) {
       g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, PIXEL);
       measured(L, now() - t0);
     }
     ctx.globalCompositeOperation = "copy";
     ctx.drawImage(glc, 0, glc.height - h, w, h, 0, 0, w, h);
     ctx.globalCompositeOperation = "source-over";
+    const wasFirst = L.drawn === 0;
     L.frames++;
     L.drawn++;
     L.dirty = false;
+    L.lastDraw = now();
+    L.canvas.dataset.shaderGen = String(++shaderGen);
     if (L.slow && opts.badges && opts.mode === "live") badge(L, "Too slow to play here: showing its still");
-    setState(L, { kind: L.slow ? "slow" : opts.mode === "still" ? "still" : reduce ? "reduced" : L.paused || L.speed === 0 ? "paused" : "playing", ms: Math.round(L.cost * 10) / 10 });
+    setState(L, { kind: L.slow ? "slow" : opts.mode === "still" ? "still" : reduce ? "reduced" : L.paused || L.speed === 0 ? "paused" : L.held ? "held" : "playing", ms: Math.round(L.cost * 10) / 10 });
+    if (wasFirst && G.BoardEffects?.onShaderFirstDraw) {
+      try { G.BoardEffects.onShaderFirstDraw(L.canvas); } catch {}
+    }
   }
 
   /** The guard: a layer that keeps taking longer than the budget is drawn smaller, then stopped. */
   function measured(L, ms) {
     L.cost = L.probes ? L.cost * 0.6 + ms * 0.4 : ms;
     L.probes++;
-    L.probeAt = frameNo + (L.probes < 5 ? 3 : 30 + (L.id % 11));
+    const strict = opts.budget < 5;
+    L.probeAt = frameNo + (L.probes < 5 || strict ? 3 : 60 + (L.id % 13));
     if (ms > opts.budget) strike(L);
     else L.strikes = Math.max(0, L.strikes - 1);
   }
@@ -603,8 +669,63 @@
   // -------------------------------------------------------------------------------------------
   // The loop
 
-  function wake() {
+  function wake(replan = true) {
+    if (replan) planAt = -Infinity;
     if (!raf && layers.size && typeof requestAnimationFrame === "function") raf = requestAnimationFrame(tick);
+  }
+
+  /**
+   * Which of the layers that would play do: what's being worked on first, then the biggest on
+   * screen while they fit the budget. The rest hold the frame they're at, and carry on from it.
+   */
+  function plan() {
+    planAt = frameNo;
+    if (opts.mode !== "live") return;
+    let root = null;
+    try {
+      root = opts.root && opts.root();
+    } catch {}
+    const R = root ? root.getBoundingClientRect() : { left: 0, top: 0, right: G.innerWidth || 0, bottom: G.innerHeight || 0 };
+    const want = [];
+    for (const L of layers) {
+      if (!L.plays() || !L.visible || !L.canvas.isConnected) {
+        if (L.held && !L.plays()) L.held = false;
+        continue;
+      }
+      const r = L.canvas.getBoundingClientRect();
+      const w = Math.max(0, Math.min(r.right, R.right) - Math.max(r.left, R.left));
+      const h = Math.max(0, Math.min(r.bottom, R.bottom) - Math.max(r.top, R.top));
+      let focus = Boolean(L.data && L.data.always);
+      try {
+        focus = focus || Boolean(opts.focus(L.canvas.dataset.layer || null));
+      } catch {}
+      want.push({ L, area: w * h, side: Math.min(r.width, r.height), focus });
+    }
+    want.sort((a, b) => Number(b.focus) - Number(a.focus) || b.area - a.area);
+    let n = 0;
+    let px = 0;
+    for (const x of want) {
+      const cost = x.L.canvas.width * x.L.canvas.height;
+      const run = x.focus || (x.area > 0 && x.side >= opts.minPlaySide && n < opts.maxPlaying && (n === 0 || px + cost <= opts.pixelBudget));
+      if (run) {
+        n++;
+        px += cost;
+      }
+      hold(x.L, !run);
+    }
+  }
+
+  function hold(L, on) {
+    if (on === L.held) return;
+    if (on) {
+      L.heldAt = L.shown();
+      L.held = true;
+    } else {
+      L.base = L.heldAt;
+      L.since = now();
+      L.held = false;
+    }
+    L.dirty = true;
   }
 
   function tick() {
@@ -617,13 +738,20 @@
     } catch {}
     if (moving) movingUntil = t + 160;
     const isMoving = t < movingUntil;
-    // Once the view stops, everything is drawn sharp again.
-    if (wasMoving && !isMoving) for (const L of layers) L.dirty = true;
+    // Once the view stops, only shaders whose resolution was lowered while moving need a sharp redraw.
+    if (wasMoving && !isMoving) {
+      for (const L of layers) {
+        if (L.wasHalved) {
+          L.wasHalved = false;
+          L.dirty = true;
+        }
+      }
+    }
     wasMoving = isMoving;
-    // Another frame only while there's something to do: a layer playing in view, one still to
-    // draw, the view moving. Otherwise the loop sleeps until something wakes it (a change, a
-    // resize, a layer coming into view, the board's view moving).
+    // Continuous live playback (half-res while panning/zooming, full sharp when settled).
     let again = isMoving;
+    if (frameNo - planAt >= 12) plan();
+    const due = 1000 / Math.max(1, opts.fps) - 2;
     for (const L of [...layers]) {
       // Gone from the page (its element removed): let it go.
       if (!L.canvas.isConnected) {
@@ -638,15 +766,16 @@
       }
       const resized = fit(L, isMoving);
       if (!L.visible && opts.mode === "live") continue;
-      if (L.plays() || resized || L.dirty) draw(L);
-      if (L.plays() || (L.dirty && L.cssW > 0 && L.cssH > 0)) again = true;
+      const live = L.live();
+      if ((live && t - L.lastDraw >= due) || resized || L.dirty) draw(L);
+      if (live || (L.dirty && L.cssW > 0 && L.cssH > 0)) again = true;
     }
     // All of them together too slow (each one may be fine): every half second, the costliest takes a strike.
     if (frameNo % 30 === 0) {
       let total = 0;
       let worst = null;
       for (const L of layers)
-        if (L.visible && L.plays() && L.probes) {
+        if (L.visible && L.live() && L.probes) {
           total += L.cost;
           if (!worst || L.cost > worst.cost) worst = L;
         }
@@ -671,6 +800,7 @@
             if (!x) continue;
             const was = x.visible;
             x.visible = en.isIntersecting;
+            if (x.visible !== was) planAt = -Infinity;
             if (x.visible && !was) {
               x.dirty = true;
               wake();
@@ -711,7 +841,7 @@
       },
       state: () => L.stateObj || null,
       /** The moment it shows now, in seconds of its time. */
-      shown: () => (L.plays() ? L.shown() : L.time),
+      shown: () => (L.live() ? L.shown() : L.held ? L.heldAt : L.time),
     };
   }
 
@@ -732,6 +862,10 @@
 
   function detach(L) {
     if (!layers.has(L)) return;
+    if (L.pendingQuery && gl && gl2 && !gl.isContextLost()) {
+      try { gl.deleteQuery(L.pendingQuery); } catch {}
+      L.pendingQuery = null;
+    }
     layers.delete(L);
     byCanvas.delete(L.canvas);
     if (io) io.unobserve(L.canvas);
@@ -746,7 +880,7 @@
     }
   };
 
-  /** What a shader layer written as HTML says: data-code, data-uniforms (or data-params), data-speed, data-time, data-paused. */
+  /** What a shader written as HTML says: data-code, data-uniforms (or data-params), data-speed, data-time, data-paused. */
   function dataOf(el) {
     const d = el.dataset;
     let uniforms = parse(d.uniforms);
@@ -759,7 +893,7 @@
     return { code: d.code || "", uniforms, speed: n(d.speed, 1), time: n(d.time, 0), paused: d.paused !== undefined && d.paused !== "false" };
   }
 
-  /** Draw every shader layer written in a page (elements with data-shader); let go of those no longer there. */
+  /** Draw every shader written in a page (elements with data-shader); let go of those no longer there. */
   function scan(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
     if (!doc) return 0;
@@ -767,10 +901,15 @@
     let n = 0;
     for (const el of doc.querySelectorAll("[data-shader]")) {
       let canvas = el.tagName === "CANVAS" ? el : [...el.children].find((c) => c.tagName === "CANVAS");
+      // Written by hand without its canvas: one goes in first, over the element's box and behind
+      // what's in it (as boards write it), the element made a place for it.
       if (!canvas) {
         canvas = document.createElement("canvas");
-        canvas.style.cssText = "display:block;width:100%;height:100%;border-radius:inherit";
-        el.appendChild(canvas);
+        canvas.style.cssText = "position:absolute;left:0;top:0;z-index:-1;display:block;width:100%;height:100%;border-radius:inherit;pointer-events:none" + (el.dataset.blend ? ";mix-blend-mode:" + el.dataset.blend : "");
+        const cs = getComputedStyle(el);
+        if (cs.position === "static") el.style.position = "relative";
+        if (cs.isolation !== "isolate") el.style.isolation = "isolate";
+        el.insertBefore(canvas, el.firstChild);
       }
       attach(canvas, dataOf(el));
       n++;
@@ -823,7 +962,7 @@
       contexts,
       webgl: gl2 ? 2 : gl ? 1 : 0,
       reduced: reduce,
-      layers: [...layers].map((L) => ({ layer: L.canvas.dataset.layer || null, state: L.stateObj ? L.stateObj.kind : "", frames: L.frames, width: L.canvas.width, height: L.canvas.height, visible: L.visible, quality: L.quality, cost: Math.round(L.cost * 100) / 100, probes: L.probes, strikes: L.strikes, probeAt: L.probeAt, frame: frameNo })),
+      layers: [...layers].map((L) => ({ layer: L.canvas.dataset.layer || null, state: L.stateObj ? L.stateObj.kind : "", held: L.held, frames: L.frames, width: L.canvas.width, height: L.canvas.height, visible: L.visible, quality: L.quality, cost: Math.round(L.cost * 100) / 100, probes: L.probes, strikes: L.strikes, probeAt: L.probeAt, frame: frameNo })),
     };
   }
 

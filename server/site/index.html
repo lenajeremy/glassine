@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glassine: the design canvas for teams and their agents</title>
+<meta name="description" content="The design app where Claude and Codex work on the board with you. Make websites, apps and graphics, and change any layer yourself. Free for Mac and Windows.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://glassine.thesunset.live/">
+<meta property="og:title" content="Glassine: you and AI, one canvas">
+<meta property="og:description" content="The design app where Claude and Codex work on the board with you. Make websites, apps and graphics, and change any layer yourself.">
+<meta property="og:image" content="https://glassine.thesunset.live/assets/glassine/landing-share-card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://glassine.thesunset.live/">
+<meta name="theme-color" content="#101113">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<link rel="stylesheet" href="landing.css">
+<script>
+  // The scenes are for people who'd like them, in a window tall enough to hold them. What animates in
+  // stays hidden until the script takes over; if it hasn't after four seconds, the plain page shows.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches && !(innerHeight < 560 && innerWidth > innerHeight)) {
+    const root = document.documentElement;
+    root.classList.add("motion");
+    setTimeout(() => root.classList.contains("ready") || root.classList.remove("motion"), 4000);
+  }
+</script>
+</head>
+<body id="top">
+<canvas id="lines" aria-hidden="true"></canvas>
+
+<header class="bar">
+  <div>
+      <a class="brand" href="#top" aria-label="Glassine, home"><img src="assets/icon.svg" alt="" width="30" height="30">Glassine</a>
+      <nav aria-label="Sections"><a href="#how">How it works</a><a href="#agents">AI agents</a><a href="#pricing">Pricing</a></nav>
+      <span><a href="/signin?next=%2Fboards" data-account>Log in</a><a class="dl" href="downloads/">Download</a></span>
+      <button class="menu-btn" type="button" aria-label="Menu" aria-controls="menu" aria-expanded="false"><i></i></button>
+  </div>
+</header>
+<div id="menu" hidden>
+  <a href="#how">How it works</a><a href="#agents">AI agents</a><a href="#pricing">Pricing</a><a href="downloads/">Downloads</a><a href="/signin?next=%2Fboards" data-account>Log in</a>
+</div>
+
+<main>
+  <!-- You draw a shape and an agent repeats it. Then the page shrinks, onto its own artboard in the app. -->
+  <section class="scene" id="open"><div class="stage">
+    <div class="page">
+      <div class="nav">
+      <a class="brand" href="#top" aria-label="Glassine, home"><img src="assets/icon.svg" alt="" width="30" height="30">Glassine</a>
+      <nav aria-label="Page"><a href="#how">How it works</a><a href="#agents">AI agents</a><a href="#pricing">Pricing</a></nav>
+      <span><a href="/signin?next=%2Fboards" data-account>Log in</a><a class="dl" href="downloads/">Download</a></span>
+      <button class="menu-btn" type="button" aria-label="Menu" aria-controls="menu" aria-expanded="false"><i></i></button>
+      </div>
+      <canvas class="art" aria-hidden="true"></canvas>
+      <div class="sel" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="intro">
+        <h1><span data-wave>You and AI,</span><span data-wave>one canvas.</span></h1>
+        <p>The design app where Claude and Codex work on the board with you. Make websites, apps and graphics, and change any layer yourself.</p>
+        <div class="get"><a class="btn" href="downloads/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>Download Glassine</a><small>Free for Mac and Windows</small></div>
+      </div>
+      <div class="cur ai" aria-hidden="true"><svg viewBox="0 0 18 20" aria-hidden="true"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>Codex</b></div>
+      <div class="cur me" aria-hidden="true"><svg viewBox="0 0 18 20" aria-hidden="true"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>You</b></div>
+    </div>
+    <div class="cap"><h2><span data-wave>Every layer</span><span data-wave>is real CSS.</span></h2><p>Select one and change it yourself, or ask your agent to.</p></div>
+    <div class="desk"><img src="assets/glassine/landing-app-1440.webp" srcset="assets/glassine/landing-app-1440.webp 1440w, assets/glassine/landing-app-2880.webp 2880w" sizes="(min-width: 760px) min(1240px, 100vw), 1500px" width="1440" height="900" alt="This page open in Glassine: its desktop and phone versions side by side, with Claude changing the phone one."></div>
+  </div></section>
+
+  <!-- The same drawing, made three ways. -->
+  <section class="scene" id="how"><div class="stage">
+    <canvas class="art" aria-hidden="true"></canvas>
+    <div class="steps">
+      <h2><span data-wave>Draw it,</span><span data-wave>ask for it,</span><span data-wave>or leave a comment.</span></h2>
+      <div class="copy">
+        <p>Pen, shapes, frames and auto layout. Start anywhere on the board.</p>
+        <p>Say what you want. Your agent does it on the board while you watch.</p>
+        <p>Pin a note to any layer. The agent that made it answers, then makes the change.</p>
+      </div>
+      <div class="slot" aria-hidden="true">
+        <div class="tool"><img src="assets/glassine/landing-pen.webp" width="429" height="46" alt=""></div>
+        <div class="ask"><p><span class="typed">Repeat this shape in a circle, then twist it.</span><i class="caret"></i></p><em><img src="assets/glassine/openai.svg" alt="" width="18" height="18"><span class="count">Codex drew 144 rings</span></em></div>
+        <div class="thread"><div><u>🐢</u><p><b>You</b>Why not make the lines green?</p></div><div class="re"><u class="ag"><img src="assets/glassine/openai.svg" alt="" width="17" height="17"></u><p><b>Codex</b><span class="ans">Done. All 144 rings are green.</span></p></div></div>
+      </div>
+    </div>
+    <div class="cur me" aria-hidden="true"><svg viewBox="0 0 18 20" aria-hidden="true"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>You</b></div>
+    <div class="cur ai" aria-hidden="true"><svg viewBox="0 0 18 20" aria-hidden="true"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>Codex</b></div>
+    <div class="pin" aria-hidden="true">1</div>
+  </div></section>
+
+  <!-- Scrolling down moves this one sideways: one page, from coming in to going out as code. -->
+  <section class="scene" id="strip"><div class="stage"><div class="track">
+      <h2 class="big"><span data-wave>Bring your</span><span data-wave>work in.</span></h2>
+      <figure class="layers">
+        <div class="view" role="img" aria-label="This page coming apart into its layers: menu, headline, words, button and drawing.">
+          <div class="tilt">
+            <div class="sheet"></div>
+            <div class="part nav-p"><b>Menu</b><span class="p-brand"><img src="assets/icon.svg" alt="">Glassine</span><span class="p-links"><span>How it works</span><span>AI agents</span><span>Pricing</span></span><span class="p-dl">Download</span></div>
+            <div class="part art-p"><b>Drawing</b><canvas data-draw="green"></canvas></div>
+            <div class="part head-p"><b>Headline</b><span>You and AI,<br>one canvas.</span></div>
+            <div class="part text-p"><b>Words</b><span>The design app where Claude and Codex work on the board with you.</span></div>
+            <div class="part btn-p"><b>Button</b><span>Download Glassine</span></div>
+          </div>
+        </div>
+        <figcaption><b>Bring in a website or Figma file</b>It arrives as layers you can change.</figcaption>
+      </figure>
+      <figure class="picture">
+        <div class="view" role="img" aria-label="A picture of houseplants, made from a written prompt.">
+          <img src="assets/glassine/landing-plants.webp" width="1264" height="780" alt=""><canvas></canvas>
+          <div class="prompt"><img src="assets/glassine/openai.svg" alt=""><p><span class="said">A row of houseplants on a deep oak window ledge, in the evening.</span><i></i></p></div>
+        </div>
+        <figcaption><b>Make the pictures</b>GPT Image or Nano Banana, right on the board.</figcaption>
+      </figure>
+      <figure class="team">
+        <div class="view" role="img" aria-label="Two people changing the same headline at once, in a browser.">
+          <div class="url"><span><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>glassine.thesunset.live/b/kqmzwhtrnevb</span></div>
+          <div class="board">
+            <i class="guide"></i>
+            <div class="line one"><span>You and AI,</span><i></i><i></i><i></i><i></i><div class="who theo"><svg viewBox="0 0 18 20"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>Theo</b></div></div>
+            <div class="line two"><span>one canvas.</span><i></i><i></i><i></i><i></i><div class="who maya"><svg viewBox="0 0 18 20"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>Maya</b></div></div>
+          </div>
+        </div>
+        <figcaption><b>Share a link</b>Your team edits with you, live, in any browser.</figcaption>
+      </figure>
+      <figure class="past">
+        <div class="view" role="group" aria-label="Four versions of the drawing on this page">
+          <div class="row">
+            <button class="ver" type="button" style="--i:0" aria-pressed="false"><canvas data-draw="shape"></canvas><span><b>First shape</b>You · 9:58 AM</span></button>
+            <button class="ver" type="button" style="--i:1" aria-pressed="false"><canvas data-draw="plain"></canvas><span><b>62 rings</b>Codex · 10:12 AM</span></button>
+            <button class="ver" type="button" style="--i:2" aria-pressed="false"><canvas data-draw="twist"></canvas><span><b>Twisted</b>Codex · 10:31 AM</span></button>
+            <button class="ver" type="button" style="--i:3" aria-pressed="true"><canvas data-draw="green"></canvas><span><b>Made green</b>Codex · 10:45 AM</span></button>
+          </div>
+        </div>
+        <figcaption><b>Go back to any version</b>Agents save one before they change anything.</figcaption>
+      </figure>
+      <figure class="source">
+        <div class="view" role="group" aria-label="This page, half as it looks and half as its HTML and CSS">
+          <pre aria-hidden="true"><code><s>&lt;<i>h1</i> style=<u>"font-size:108px; letter-spacing:-0.05em; color:#f5f5f2"</u>&gt;
+<b>  You and AI,</b>
+<b>  one canvas.</b>
+&lt;/<i>h1</i>&gt;
+&lt;<i>a</i> style=<u>"background:#d7ff3f; border-radius:13px; color:#16190a"</u>&gt;
+<b>  Download Glassine</b>
+&lt;/<i>a</i>&gt;
+</s>&lt;<i>svg</i> viewBox=<u>"0 0 640 640"</u> fill=<u>"none"</u>&gt;
+<span style="color:#289a48">  &lt;path d="M376 103C405 117 408 145 387 187S342 243 313 229 280 187 302 144Z" stroke="#289a48"/&gt;</span>
+<span style="color:#14804a">  &lt;path d="M412 103C426 108 425 132 409 174S379 236 365 231 351 202 367 159Z" stroke="#14804a"/&gt;</span>
+<span style="color:#1f8e49">  &lt;path d="M478 105C486 109 475 134 448 182S403 250 396 246 399 216 427 169Z" stroke="#1f8e49"/&gt;</span>
+<span style="color:#62c242">  &lt;path d="M571 150C578 164 553 187 493 222S401 267 393 254 411 218 471 183Z" stroke="#62c242"/&gt;</span>
+<span style="color:#cbf268">  &lt;path d="M626 268C621 300 579 308 500 295S385 259 391 228 438 187 517 200Z" stroke="#cbf268"/&gt;</span>
+<span style="color:#edfeac">  &lt;path d="M594 387C559 422 514 410 456 351S389 247 424 213 505 190 562 249Z" stroke="#edfeac"/&gt;</span>
+<span style="color:#e1fa94">  &lt;path d="M534 446C483 469 443 448 413 382S394 271 445 248 536 246 566 312Z" stroke="#e1fa94"/&gt;</span>
+<span style="color:#a5e33a">  &lt;path d="M499 464C454 484 420 467 397 414S384 324 429 304 508 301 531 355Z" stroke="#a5e33a"/&gt;</span>
+<span style="color:#33a647">  &lt;path d="M480 477C453 495 427 484 401 445S376 377 402 360 455 352 481 392Z" stroke="#33a647"/&gt;</span>
+<span style="color:#1c8b49">  &lt;path d="M462 508C450 518 430 505 401 470S364 413 375 403 407 406 436 441Z" stroke="#1c8b49"/&gt;</span>
+<span style="color:#259548">  &lt;path d="M427 565C420 569 403 547 376 500S340 427 346 423 370 440 397 488Z" stroke="#259548"/&gt;</span>
+<span style="color:#69c541">  &lt;path d="M341 622C326 622 319 588 318 519S325 416 340 416 363 450 364 519Z" stroke="#69c541"/&gt;</span>
+<span style="color:#cbf266">  &lt;path d="M212 612C187 591 200 550 252 489S340 407 365 427 376 488 325 550Z" stroke="#cbf266"/&gt;</span>
+<span style="color:#e8fda2">  &lt;path d="M124 524C112 476 145 443 225 422S349 416 361 464 340 545 261 565Z" stroke="#e8fda2"/&gt;</span>
+<span style="color:#d8f780">  &lt;path d="M104 443C110 387 148 363 220 370S325 408 320 464 276 544 204 537Z" stroke="#d8f780"/&gt;</span>
+<span style="color:#8ad53d">  &lt;path d="M106 403C111 354 143 333 201 340S284 374 279 422 242 492 184 486Z" stroke="#8ad53d"/&gt;</span>
+<span style="color:#289948">  &lt;path d="M104 380C102 348 124 331 171 328S243 340 245 372 224 421 177 424Z" stroke="#289948"/&gt;</span>
+<span style="color:#107c4a">  &lt;path d="M86 349C83 334 104 323 149 315S218 311 220 326 202 352 157 360Z" stroke="#107c4a"/&gt;</span>
+<span style="color:#198649">  &lt;path d="M55 290C55 282 82 278 136 279S218 284 218 292 191 303 136 303Z" stroke="#198649"/&gt;</span>
+<span style="color:#46b445">  &lt;path d="M48 188C55 174 88 185 148 219S234 276 226 290 186 292 126 258Z" stroke="#46b445"/&gt;</span>
+<span style="color:#bced48">  &lt;path d="M122 81C152 70 180 101 208 176S235 294 205 305 146 285 118 210Z" stroke="#bced48"/&gt;</span>
+<span style="color:#dcf889">  &lt;path d="M241 49C289 62 301 108 279 186S222 297 175 283 115 225 138 146Z" stroke="#dcf889"/&gt;</span></code></pre>
+          <div class="design">
+            <span class="p-brand"><img src="assets/icon.svg" alt="">Glassine</span><span class="p-links"><span>How it works</span><span>AI agents</span><span>Pricing</span></span><span class="p-dl">Download</span>
+            <p class="d-head">You and AI,<br>one canvas.</p>
+            <p class="d-text">The design app where Claude and Codex work on the board with you.</p>
+            <span class="d-btn">Download Glassine</span>
+            <canvas data-draw="green"></canvas>
+          </div>
+          <div class="cut" role="slider" tabindex="0" aria-label="How much is design, how much is code" aria-valuemin="0" aria-valuemax="100" aria-valuenow="68"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg></div>
+        </div>
+        <figcaption><b>Copy the code</b>Any layer, as HTML and CSS.</figcaption>
+      </figure>
+      <h2 class="big last"><span data-wave>Take the</span><span data-wave>code out.</span></h2>
+  </div></div></section>
+
+  <section id="names" aria-label="Works with Claude, ChatGPT, Cursor, Grok, Antigravity, Perplexity, Copilot, Mistral, OpenCode and Cline"><div><ul>
+    <li><img src="assets/glassine/claude.svg" alt="" width="28" height="28">Claude</li>
+    <li><img src="assets/glassine/openai.svg" alt="" width="28" height="28">ChatGPT</li>
+    <li><img src="assets/glassine/cursor.svg" alt="" width="28" height="28">Cursor</li>
+    <li><img src="assets/glassine/grok.svg" alt="" width="28" height="28">Grok</li>
+    <li><img src="assets/glassine/antigravity.svg" alt="" width="28" height="28">Antigravity</li>
+    <li><img src="assets/glassine/perplexity.svg" alt="" width="28" height="28">Perplexity</li>
+    <li><img src="assets/glassine/copilot.svg" alt="" width="28" height="28">Copilot</li>
+    <li><img src="assets/glassine/mistral.svg" alt="" width="28" height="28">Mistral</li>
+    <li><img src="assets/glassine/opencode.svg" alt="" width="28" height="28">OpenCode</li>
+    <li><img src="assets/glassine/cline.svg" alt="" width="28" height="28">Cline</li>
+  </ul></div></section>
+
+  <section id="agents">
+    <h2><span data-wave>Use the agent</span> <span data-wave>you already have.</span></h2>
+    <div class="apps">
+      <article>
+        <div class="win code" role="img" aria-label="Claude Code in a terminal. You ask for a phone version of your homepage, and it puts one on your board.">
+          <div class="top"><span class="dots"><i></i><i></i><i></i></span><b>glassine — claude</b></div>
+          <div class="hello"><svg width="62" height="46" viewBox="0 0 17 12.6" preserveAspectRatio="none"><path d="M2 0H15V2.52H2ZM2 2.5H4V5.04H2ZM5 2.5H12V5.04H5ZM13 2.5H15V5.04H13ZM0 5.02H17V7.56H0ZM2 7.5H15V10.08H2ZM2 10H3V12.6H2ZM4 10H5V12.6H4ZM12 10H13V12.6H12ZM14 10H15V12.6H14Z"/></svg><p><b>Claude Code</b> v2.1.351<br>Opus 5.5 · Claude Max<br>~/Documents/glassine</p></div>
+          <p class="you"><i>❯</i>Make a phone version of my homepage</p>
+          <p class="step in" data-step>Called glassine 6 times</p>
+          <p class="in dot" data-step>Done. <b>Homepage · Phone</b> is on your board, next to the desktop page.</p>
+          <p class="in" data-step>- One column, same headline<br>- Nav links moved into a menu<br>- Full-width download button</p>
+          <p class="step" data-step>✻ Churned for 1m 48s · done 11:52 AM</p>
+          <div class="box"><p><i>❯</i><u></u></p></div>
+          <p class="step mode"><em>⏵⏵ auto mode on</em> (shift+tab to cycle)</p>
+        </div>
+        <h3>On your computer</h3>
+        <p>Free with the app. Claude Code, Codex, Cursor or any other MCP agent.</p>
+        <a class="go" href="downloads/">Download the app <span aria-hidden="true">→</span></a>
+      </article>
+      <article>
+        <div class="win claude" role="img" aria-label="A chat in Claude. You ask for a phone version of your homepage, and Claude puts one on your board.">
+          <div class="top"><span>Phone version of homepage<svg width="14" height="14" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><em>Share</em></div>
+          <p class="you">Make a phone version of my homepage</p>
+          <p class="step" data-step>Used Glassine integration<svg width="13" height="13" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></p>
+          <p data-step>Done. <b>Homepage · Phone</b> is on your board, right next to the desktop page.</p>
+          <ul data-step><li>One column, with the same headline</li><li>The nav links sit in a menu</li><li>The download button is full width</li></ul>
+          <div class="acts" data-step><svg width="16" height="16" viewBox="0 0 24 24"><path d="M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M17 14V2M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"/></svg></div>
+          <img src="assets/glassine/claude.svg" alt="" width="26" height="26" data-step>
+          <div class="box"><p>Reply...</p><div><svg width="18" height="18" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span>Opus 5.5 <em>Extended</em><svg width="13" height="13" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><svg width="19" height="19" viewBox="0 0 24 24"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg></div></div>
+          <small>Claude is AI and can make mistakes. Please double-check responses.</small>
+        </div>
+        <h3>In Claude</h3>
+        <p>With Pro and Team. It works on your online board, from your phone too.</p>
+        <a class="go" href="/connect">Connect Claude <span aria-hidden="true">→</span></a>
+      </article>
+      <article>
+        <div class="win gpt" role="img" aria-label="A chat in ChatGPT. You ask for a phone version of your homepage, and ChatGPT puts one on your board.">
+          <div class="top"><span>ChatGPT<svg width="15" height="15" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><em><svg width="16" height="16" viewBox="0 0 24 24"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M16 7l-4-4-4 4M12 3v13"/></svg>Share<svg width="18" height="18" viewBox="0 0 24 24"><path d="M5.2 12h.01M12 12h.01M18.8 12h.01" stroke-width="3.4"/></svg></em></div>
+          <p class="you">Make a phone version of my homepage</p>
+          <p class="step" data-step><img src="assets/icon.svg" alt="" width="20" height="20">Glassine</p>
+          <p data-step>Your phone version is ready. It’s on your board as <b>Homepage · Phone</b>, beside the desktop page.</p>
+          <ul data-step><li>One column, same headline</li><li>Nav links moved into a menu</li><li>Download button at full width</li></ul>
+          <div class="acts" data-step><svg width="16" height="16" viewBox="0 0 24 24"><path d="M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M17 14V2M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M16 7l-4-4-4 4M12 3v13"/></svg><svg width="16" height="16" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><path d="M5.2 12h.01M12 12h.01M18.8 12h.01" stroke-width="3.4"/></svg></div>
+          <div class="box"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><p>Ask anything</p><svg width="18" height="18" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><i><svg width="18" height="18" viewBox="0 0 24 24"><path d="M4 10v4M9.3 5v14M14.7 8v8M20 10v4" stroke-width="2.4"/></svg></i></div>
+          <small>ChatGPT can make mistakes. Check important info.</small>
+        </div>
+        <h3>In ChatGPT</h3>
+        <p>With Pro and Team. It works on your online board, even with your computer off.</p>
+        <a class="go" href="/connect">Connect ChatGPT <span aria-hidden="true">→</span></a>
+      </article>
+    </div>
+  </section>
+
+  <section id="pricing">
+    <div class="head"><h2><span data-wave>Pricing</span></h2><div><p>Your agents use their own accounts, so you never pay for them twice.</p><p>On Pro and Team, Claude and ChatGPT get 100,000 tool calls a month.</p></div></div>
+    <div class="plans">
+      <article class="plan">
+        <h3>Free</h3>
+        <p class="price"><b>$0</b></p>
+        <small>Forever, for one person</small>
+        <a href="downloads/">Download Glassine</a>
+        <ul>
+          <li>Unlimited boards on your computer</li>
+          <li>Agents like Claude Code and Codex</li>
+          <li>Website and Figma imports</li>
+          <li>View-only links and code export</li>
+        </ul>
+      </article>
+      <article class="plan on">
+        <h3>Pro</h3>
+        <p class="price"><b>$15</b>a month</p>
+        <small>Billed yearly, or $18 monthly</small>
+        <a href="/signin?next=%2Fboards">Go Pro</a>
+        <ul>
+          <li>Everything in Free</li>
+          <li>Your boards in Claude and ChatGPT</li>
+          <li>Shared editing and comments</li>
+          <li>AI images and unlimited history</li>
+        </ul>
+      </article>
+      <article class="plan">
+        <h3>Team</h3>
+        <p class="price"><b>$20</b>a person a month</p>
+        <small>Billed yearly, or $24 monthly</small>
+        <a href="/signin?next=%2Fboards">Start a team</a>
+        <ul>
+          <li>Everything in Pro, for every seat</li>
+          <li>Shared team workspaces</li>
+          <li>Roles and admin</li>
+          <li>Live editing together</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <!-- The drawing goes back to one shape, which follows your pointer. -->
+  <section class="scene" id="end"><div class="stage">
+    <canvas class="art" aria-hidden="true"></canvas>
+    <div class="intro">
+      <h2><span data-wave>Start with</span><span data-wave>a shape.</span></h2>
+      <div class="get"><a class="btn" href="downloads/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>Download Glassine</a><small>Free for Mac and Windows</small></div>
+    </div>
+    <div class="cur me" aria-hidden="true"><svg viewBox="0 0 18 20" aria-hidden="true"><path d="M1.5 1.5l13.6 7.1-6 1.4-2.9 5.8z"/></svg><b>You</b></div>
+  </div></section>
+</main>
+
+<footer>
+  <a class="brand" href="#top"><img src="assets/icon.svg" alt="" width="26" height="26">Glassine</a>
+  <nav aria-label="Footer"><a href="#how">How it works</a><a href="#agents">AI agents</a><a href="#pricing">Pricing</a><a href="downloads/">Downloads</a><a href="/signin?next=%2Fboards" data-account>Log in</a><a href="/privacy">Privacy</a></nav>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/lenis@1.3.27/dist/lenis.min.js" defer></script>
+<script src="landing-rings.js" defer></script>
+<script src="landing.js" defer></script>
+</body>
+</html>

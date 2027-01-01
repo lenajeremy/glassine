@@ -1,0 +1,55 @@
+{
+  "name": "glassine-server",
+  "private": true,
+  "type": "module",
+  "description": "Accounts, teams and live team boards for the app: sign-in, teams and invites, and multiplayer editing over WebSockets.",
+  "scripts": {
+    "dev": "node scripts/shared.mjs && node scripts/site.mjs && tsx watch src/main.ts",
+    "start": "node --import tsx src/main.ts",
+    "test": "node scripts/shared.mjs && node scripts/site.mjs && tsx test/server-test.ts && tsx test/mcp-test.ts",
+    "test:mcp": "node scripts/shared.mjs && tsx test/mcp-test.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "shared": "node scripts/shared.mjs",
+    "deploy": "node scripts/shared.mjs --check && node scripts/site.mjs --check && pier deploy --prod",
+    "site": "node scripts/site.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.30",
+    "@better-auth/mcp": "^1.7.30",
+    "@better-auth/oauth-provider": "^1.7.30",
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/core": "3.1.1",
+    "@opentelemetry/instrumentation": "0.301.2",
+    "@opentelemetry/instrumentation-http": "0.301.2",
+    "@opentelemetry/instrumentation-pg": "0.78.0",
+    "@opentelemetry/instrumentation-undici": "0.35.1",
+    "@opentelemetry/sdk-metrics": "3.1.1",
+    "@opentelemetry/sdk-node": "0.301.2",
+    "aws4fetch": "1.0.20",
+    "better-auth": "^1.7.30",
+    "hono": "^4.13.20",
+    "import-in-the-middle": "3.6.0",
+    "marked": "^18.4.2",
+    "pathkit-wasm": "^1.0.0",
+    "pg": "^8.23.1",
+    "puppeteer-core": "^25.19.0",
+    "tsx": "^4.23.15",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "es-module-lexer": "3.0.4"
+  }
+}

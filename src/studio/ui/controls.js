@@ -13,23 +13,59 @@ export const html = htm.bind(h);
 /** An option's value as a name people read: "warm-film" → "Warm film". */
 export const optionName = (v) => String(v).charAt(0).toUpperCase() + String(v).slice(1).replace(/-/g, " ");
 
+// Batch Seg thumb layout reads before DOM writes so mounting many controls triggers ONE layout instead of N thrashing reflows.
+const pendingSegSync = new Set();
+let segFlushQueued = false;
+function queueSegSync(entry) {
+  pendingSegSync.add(entry);
+  if (segFlushQueued) return;
+  segFlushQueued = true;
+  Promise.resolve().then(() => {
+    segFlushQueued = false;
+    const batch = [...pendingSegSync];
+    pendingSegSync.clear();
+    const measured = [];
+    for (let i = 0; i < batch.length; i++) {
+      const e = batch[i];
+      const root = e.root.current;
+      const thumb = e.thumb.current;
+      if (!root || !thumb) continue;
+      const on = root.querySelector("button.on");
+      measured.push([thumb, on ? on.offsetLeft : -1, on ? on.offsetWidth : 0]);
+    }
+    for (let i = 0; i < measured.length; i++) {
+      const [thumb, left, width] = measured[i];
+      if (left < 0) {
+        if (thumb.style.display !== "none") thumb.style.display = "none";
+      } else {
+        const l = `${left}px`;
+        const w = `${width}px`;
+        if (thumb.style.left !== l) thumb.style.left = l;
+        if (thumb.style.width !== w) thumb.style.width = w;
+        if (thumb.style.display === "none") thumb.style.display = "";
+      }
+    }
+  });
+}
+
 export function Seg({ value, options, onChange, class: cls = "" }) {
   const ref = useRef();
-  const [thumb, setThumb] = useState(null);
+  const thumbRef = useRef();
+  const entryRef = useRef({ root: ref, thumb: thumbRef });
   useLayoutEffect(() => {
-    const on = ref.current?.querySelector("button.on");
-    setThumb(on ? { left: on.offsetLeft, width: on.offsetWidth } : null);
+    queueSegSync(entryRef.current);
   }, [value, options.length]);
   useEffect(() => {
-    const ro = new ResizeObserver(() => {
-      const on = ref.current?.querySelector("button.on");
-      if (on) setThumb({ left: on.offsetLeft, width: on.offsetWidth });
-    });
-    ro.observe(ref.current);
-    return () => ro.disconnect();
+    const entry = entryRef.current;
+    const ro = new ResizeObserver(() => queueSegSync(entry));
+    if (ref.current) ro.observe(ref.current);
+    return () => {
+      pendingSegSync.delete(entry);
+      ro.disconnect();
+    };
   }, []);
   return html`<div class="seg ${cls}" ref=${ref}>
-    ${thumb && html`<div class="thumb" style=${{ left: thumb.left + "px", width: thumb.width + "px" }}></div>`}
+    <div class="thumb" ref=${thumbRef} style=${{ display: "none" }}></div>
     ${options.map((o) => {
       const v = typeof o === "object" ? o.value : o;
       // A plain value reads as a name ("light" → "Light").
@@ -133,7 +169,16 @@ let pressedAt = -1e9;
 let clickedFocus = null;
 if (typeof addEventListener === "function") {
   addEventListener("pointerdown", () => (pressedAt = performance.now()), true);
-  addEventListener("focusin", (e) => (clickedFocus = performance.now() - pressedAt < 600 ? e.target : null), true);
+  addEventListener(
+    "focusin",
+    (e) => {
+      clickedFocus = performance.now() - pressedAt < 600 ? e.target : null;
+      // Marked, so the styles can leave a clicked button without the ring a tabbed-to one gets.
+      if (clickedFocus?.dataset && !/^(INPUT|TEXTAREA|SELECT)$/.test(clickedFocus.tagName)) clickedFocus.dataset.clicked = "";
+    },
+    true,
+  );
+  addEventListener("focusout", (e) => e.target?.dataset && delete e.target.dataset.clicked, true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -149,21 +194,33 @@ export function Slider({ value, min, max, step = 0.01, onChange, fallback, forma
     const s = Math.round(v / step) * step;
     return Number(s.toFixed(6));
   };
-  const at = (ev) => {
-    const r = ref.current.getBoundingClientRect();
-    return snap(min + clamp((ev.clientX - r.left) / r.width, 0, 1) * (max - min));
+  const at = (ev, r = ref.current.getBoundingClientRect()) => {
+    return snap(min + clamp((ev.clientX - r.left) / (r.width || 1), 0, 1) * (max - min));
   };
   const down = (ev) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
     const was = value;
+    const rect = ref.current.getBoundingClientRect();
     setActive(true);
-    onChange(at(ev), true);
+    let lastVal = at(ev, rect);
+    onChange(lastVal, true);
+    const emit = perFrame((e) => {
+      const next = at(e, rect);
+      if (next !== lastVal) {
+        lastVal = next;
+        onChange(next, true);
+      }
+    });
     followDrag({
-      move: (e) => onChange(at(e), true),
-      done: () => setActive(false),
+      move: emit,
+      done: () => {
+        emit.flush();
+        setActive(false);
+      },
       // Escape puts it back as it was before the drag.
       cancel: () => {
+        emit.cancel();
         setActive(false);
         onChange(was, true);
       },
@@ -241,11 +298,12 @@ export function sliderValue(typed, { min, max, step = 0.01, format }) {
 // ---------------------------------------------------------------------------------------------
 // Number field with a scrubbable label (drag the letter left/right)
 
-export function Num({ label, value, onChange, step = 1, min = -Infinity, max = Infinity, unit = "", digits = 0, placeholder = "auto", title, scale = 1 }) {
+export function Num({ label, value, onChange, step = 1, min = -Infinity, max = Infinity, unit = "", digits = 0, placeholder = "auto", title, scale = 1, from, token }) {
   const [draft, setDraft] = useState(null);
   // Enter and Escape are done with the field before the blur they cause: that blur mustn't commit (again).
   const settled = useRef(false);
-  const shown = value === undefined || value === null ? "" : (value * scale).toFixed(digits).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
+  const numVal = value === undefined || value === null ? NaN : Number(value);
+  const shown = !Number.isFinite(numVal) ? "" : (numVal * scale).toFixed(digits).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
   const commit = (text) => {
     setDraft(null);
     if (text.trim() === "") return onChange(undefined);
@@ -256,27 +314,37 @@ export function Num({ label, value, onChange, step = 1, min = -Infinity, max = I
     if (ev.button !== 0) return;
     ev.preventDefault();
     const start = ev.clientX;
-    const was = value;
-    const v0 = value ?? 0;
+    const was = Number.isFinite(numVal) ? numVal : undefined;
+    const v0 = was ?? from ?? 0;
     let moved = false;
+    let lastVal = was;
     document.body.classList.add("scrubbing");
     const end = () => document.body.classList.remove("scrubbing");
-    followDrag({
-      move: (e) => {
-        const dx = e.clientX - start;
-        const s = e.shiftKey ? step * 10 : e.altKey ? step / 10 : step;
+    const emit = perFrame((e) => {
+      const dx = e.clientX - start;
+      const s = e.shiftKey ? step * 10 : e.altKey ? step / 10 : step;
+      const next = clamp(v0 + (Math.round(dx / 2) * s) / scale, min, max);
+      if (next !== lastVal) {
+        lastVal = next;
         moved = true;
-        onChange(clamp(v0 + (Math.round(dx / 2) * s) / scale, min, max), true);
+        onChange(next, true);
+      }
+    });
+    followDrag({
+      move: emit,
+      done: () => {
+        emit.flush();
+        end();
       },
-      done: end,
       // Escape puts the value back as it was before the scrub.
       cancel: () => {
+        emit.cancel();
         end();
         if (moved) onChange(was, true);
       },
     });
   };
-  return html`<div class="num ${value === undefined ? "auto" : ""}" title=${title}>
+  return html`<div class="num ${value === undefined ? "auto" : ""} ${token ? "from-token" : ""}" title=${token ? `${title ? `${title}. ` : ""}From the token ${token}: a number here gives this layer its own` : title}>
     <span class="scrub" onPointerDown=${scrub}>${label}</span>
     <input value=${draft ?? shown} placeholder=${placeholder}
       onFocus=${(e) => e.target.select()}
@@ -290,7 +358,7 @@ export function Num({ label, value, onChange, step = 1, min = -Infinity, max = I
         } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.preventDefault();
           const d = (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? step * 10 : step);
-          onChange(clamp((value ?? 0) + d / scale, min, max));
+          onChange(clamp((value ?? from ?? 0) + d / scale, min, max));
           setDraft(null);
         } else if (e.key === "Escape") {
           setDraft(null);
@@ -358,46 +426,81 @@ export function Popover({ anchor, onClose, children, class: cls = "", align = "s
       const hgt = el.offsetHeight;
       let left = align === "end" ? a.right - w : align === "center" ? a.left + a.width / 2 - w / 2 : a.left;
       left = clamp(left, 8, window.innerWidth - w - 8);
+      // Inside something transformed (a panel sliding in), "fixed" is measured from that thing, not
+      // the window: take its corner off, or the popover lands a panel's width away.
+      const host = el.offsetParent && el.offsetParent !== document.body ? el.offsetParent.getBoundingClientRect() : null;
+      const at = (p, side = "bottom") => {
+        const anchorCx = a.left + a.width / 2;
+        const anchorCy = a.top + a.height / 2;
+        let ox = `${Math.round(clamp(anchorCx - p.left, 12, Math.max(12, w - 12)))}px`;
+        let oy = side === "top" ? "100%" : "0%";
+        let dx = "0px";
+        let dy = side === "top" ? "4px" : "-4px";
+        if (side === "right") {
+          ox = "0%";
+          oy = `${Math.round(clamp(anchorCy - p.top, 12, Math.max(12, hgt - 12)))}px`;
+          dx = "-4px";
+          dy = "0px";
+        } else if (side === "left") {
+          ox = "100%";
+          oy = `${Math.round(clamp(anchorCy - p.top, 12, Math.max(12, hgt - 12)))}px`;
+          dx = "4px";
+          dy = "0px";
+        }
+        const next = host ? { left: p.left - host.left, top: p.top - host.top, side, ox, oy, dx, dy } : { ...p, side, ox, oy, dx, dy };
+        setPos(next);
+      };
       // `avoid`: an element to keep in view (what the popover changes). Try below, above, then
       // either side of the anchor, and take the first spot that fits and leaves it uncovered.
       if (avoid) {
         const k = avoid.getBoundingClientRect();
         const spots = [
-          { left, top: a.bottom + offset },
-          { left, top: a.top - offset - hgt },
-          { left: a.right + offset, top: a.top },
-          { left: a.left - offset - w, top: a.top },
+          { left, top: a.bottom + offset, side: "bottom" },
+          { left, top: a.top - offset - hgt, side: "top" },
+          { left: a.right + offset, top: a.top, side: "right" },
+          { left: a.left - offset - w, top: a.top, side: "left" },
         ];
         const fits = (p) => p.left >= 8 && p.top >= 8 && p.left + w <= window.innerWidth - 8 && p.top + hgt <= window.innerHeight - 8;
         const clear = (p) => p.left >= k.right || p.left + w <= k.left || p.top >= k.bottom || p.top + hgt <= k.top;
         const spot = spots.find((p) => fits(p) && clear(p));
-        if (spot) return setPos(spot);
+        if (spot) return at({ left: spot.left, top: spot.top }, spot.side);
       }
       let top = a.bottom + offset;
-      if (top + hgt > window.innerHeight - 8 && a.top - offset - hgt > 8) top = a.top - offset - hgt;
+      let side = "bottom";
+      if (top + hgt > window.innerHeight - 8 && a.top - offset - hgt > 8) {
+        top = a.top - offset - hgt;
+        side = "top";
+      }
       // Kept whole on screen: a tall one near the bottom moves up rather than running off it.
-      setPos({ left, top: clamp(top, 8, Math.max(8, window.innerHeight - hgt - 8)) });
+      at({ left, top: clamp(top, 8, Math.max(8, window.innerHeight - hgt - 8)) }, side);
     };
     place();
     const ro = new ResizeObserver(place);
     ro.observe(ref.current);
+    const openedAt = performance.now();
     // Something round the anchor scrolled (a panel, the page): follow it, or close once it's out of sight.
-    const scrolled = (e) => {
-      if (!anchor || ref.current?.contains(e.target)) return;
-      const box = e.target instanceof Element ? e.target.getBoundingClientRect() : null;
-      if (box && !e.target.contains(anchor)) return;
+    const scrolled = perFrame((target) => {
+      if (!anchor || !ref.current || ref.current.contains(target)) return;
+      const box = target instanceof Element ? target.getBoundingClientRect() : null;
+      if (box && !target.contains(anchor)) return;
       const a = anchor.getBoundingClientRect();
       const view = box ?? { top: 0, left: 0, bottom: window.innerHeight, right: window.innerWidth };
       const gone = !anchor.isConnected || a.bottom <= view.top || a.top >= view.bottom || a.right <= view.left || a.left >= view.right;
-      if (gone) close.current();
+      // Ignore residual trackpad inertia / scrollIntoView right after opening so popovers near the panel edge stay open.
+      if (gone && performance.now() - openedAt > 250) close.current();
       else place();
+    });
+    const onScroll = (e) => {
+      if (!anchor || ref.current?.contains(e.target)) return;
+      scrolled(e.target);
     };
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", scrolled, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
+      scrolled.cancel();
       ro.disconnect();
       window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [anchor]);
   const mine = useRef({});
@@ -408,13 +511,13 @@ export function Popover({ anchor, onClose, children, class: cls = "", align = "s
   useEffect(() => {
     const down = (e) => {
       if (ref.current?.contains(e.target) || anchor?.contains(e.target)) return;
-      onClose();
+      close.current();
     };
     const key = (e) => {
       // One Escape closes one popover: the newest (a colour picker opened from a menu goes first).
       if (e.key === "Escape" && openPopovers[openPopovers.length - 1] === mine.current) {
         e.stopPropagation();
-        onClose();
+        close.current();
       }
     };
     window.addEventListener("pointerdown", down, true);
@@ -423,23 +526,71 @@ export function Popover({ anchor, onClose, children, class: cls = "", align = "s
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("keydown", key, true);
     };
-  }, [anchor, onClose]);
-  return html`<div class="pop ${cls}" ref=${ref} style=${{ left: (pos?.left ?? -9999) + "px", top: (pos?.top ?? -9999) + "px", width: width ? width + "px" : undefined, minWidth: !width && anchor ? anchor.offsetWidth + "px" : undefined }}>${children}</div>`;
+  }, [anchor]);
+  return html`<div class="pop ${cls}" data-side=${pos?.side ?? "bottom"} ref=${ref} style=${{
+    left: (pos?.left ?? -9999) + "px",
+    top: (pos?.top ?? -9999) + "px",
+    width: width ? width + "px" : undefined,
+    minWidth: !width && anchor ? anchor.offsetWidth + "px" : undefined,
+    "--pop-ox": pos?.ox ?? "50%",
+    "--pop-oy": pos?.oy ?? "0%",
+    "--pop-dx": pos?.dx ?? "0px",
+    "--pop-dy": pos?.dy ?? "-4px",
+  }}>${children}</div>`;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Dropdown: options [{value, label, hint, group}] with optional search.
 
 /** A menu of options to pick one from. `trigger` replaces the button's contents (a bare icon button, say). */
-export function Dropdown({ value, options, onChange, placeholder = "Choose…", search = false, icon, render, trigger, btnClass = "dd-btn", title }) {
+/**
+ * A select. `options` can be a function, for a list that takes work: it's called as the menu opens, with
+ * `trigger` to show what's chosen. `search` gives it a search box (a string is what the box says), and
+ * `other` an option for words that match nothing; `item` draws a row's label.
+ */
+export function Dropdown({ value, options: given, onChange, placeholder = "Choose…", search = false, onSearch, other, item, menuClass, selectedFirst = false, icon, render, trigger, btnClass = "dd-btn", title }) {
   const btn = useRef();
   const [open, setOpen] = useState(false);
+  const made = useRef(null);
+  if (!open) made.current = null;
+  const options = typeof given !== "function" ? given : open ? (made.current ??= given()) : [];
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
+  const [shownCount, setShownCount] = useState(150);
   const field = useRef();
   const list = useRef();
+  // Snapshot initial ordering once on open so selected-first pickers never jump under the pointer.
+  const openOrderRef = useRef(null);
+  if (open && !openOrderRef.current) {
+    if (selectedFirst) {
+      const sel = options.filter((o) => o.value === value);
+      const rest = options.filter((o) => o.value !== value);
+      openOrderRef.current = [...sel, ...rest].map((o) => o.value);
+    } else {
+      openOrderRef.current = options.map((o) => o.value);
+    }
+  }
+  if (!open && openOrderRef.current) openOrderRef.current = null;
+  const ordered = openOrderRef.current
+    ? (() => {
+        const byVal = new Map(options.map((o) => [o.value, o]));
+        const seen = new Set();
+        const out = [];
+        for (const v of openOrderRef.current) {
+          if (byVal.has(v) && !seen.has(v)) {
+            out.push(byVal.get(v));
+            seen.add(v);
+          }
+        }
+        for (const o of options) if (!seen.has(o.value)) out.push(o);
+        return out;
+      })()
+    : options;
   const current = options.find((o) => o.value === value);
-  const filtered = q ? options.filter((o) => `${o.label} ${o.hint ?? ""} ${o.group ?? ""}`.toLowerCase().includes(q.toLowerCase())) : options;
+  const matches = q ? ordered.filter((o) => `${o.label} ${o.hint ?? ""} ${o.group ?? ""}`.toLowerCase().includes(q.trim().toLowerCase())) : ordered;
+  const extra = q && other?.(q, options);
+  const filtered = extra ? [...matches, extra] : matches;
+  const visible = filtered.length > shownCount ? filtered.slice(0, shownCount) : filtered;
   /** Scroll the highlighted row into sight, in the menu's own scroll. */
   const showActive = () => {
     const item = list.current?.querySelector(".menu-item.active");
@@ -453,8 +604,14 @@ export function Dropdown({ value, options, onChange, placeholder = "Choose…", 
   // The button was given the keyboard only for the menu: it goes back when the menu closes.
   const lent = useRef(false);
   useEffect(() => {
-    if (open) setActive(Math.max(0, filtered.findIndex((o) => o.value === value)));
-    else setQ("");
+    if (open) {
+      const idx = Math.max(0, filtered.findIndex((o) => o.value === value));
+      setActive(idx);
+      setShownCount(Math.max(150, idx + 40));
+    } else {
+      setQ("");
+      setShownCount(150);
+    }
     if (!open && lent.current && document.activeElement === btn.current) btn.current.blur();
     lent.current = open && !search && document.activeElement !== btn.current;
     // autofocus only works for what's on the page when it loads: focus the search box by hand.
@@ -466,9 +623,25 @@ export function Dropdown({ value, options, onChange, placeholder = "Choose…", 
         showActive();
       });
   }, [open]);
+  // Expand progressive window automatically as the user scrolls near the end of very large menus.
+  useEffect(() => {
+    if (!open || filtered.length <= shownCount) return;
+    const box = list.current?.closest(".pop");
+    if (!box) return;
+    const onScroll = () => {
+      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 160) {
+        setShownCount((c) => Math.min(filtered.length, c + 150));
+      }
+    };
+    box.addEventListener("scroll", onScroll, { passive: true });
+    return () => box.removeEventListener("scroll", onScroll);
+  }, [open, shownCount, filtered.length]);
   // The arrow keys move the highlight: it stays in sight (hovering doesn't scroll).
   const follow = useRef(false);
   useEffect(() => {
+    if (active >= shownCount - 5 && shownCount < filtered.length) {
+      setShownCount((c) => Math.min(filtered.length, Math.max(c + 150, active + 40)));
+    }
     if (follow.current) showActive();
     follow.current = false;
   }, [active]);
@@ -504,24 +677,29 @@ export function Dropdown({ value, options, onChange, placeholder = "Choose…", 
         <${Icon} n="down" s=${13} />`}
     </button>
     ${open &&
-    html`<${Popover} anchor=${btn.current} onClose=${() => setOpen(false)}>
+    html`<${Popover} anchor=${btn.current} class=${menuClass} onClose=${() => setOpen(false)}>
       <div onKeyDown=${key} ref=${list}>
         ${search &&
-        html`<div class="menu-search"><div class="input-wrap"><${Icon} n="search" s=${13} /><input class="input sm" ref=${field} placeholder="Search" value=${q}
+        html`<div class="menu-search"><div class="input-wrap"><${Icon} n="search" s=${13} /><input class="input sm" ref=${field} placeholder=${search === true ? "Search" : search} value=${q}
           onInput=${(e) => {
             setQ(e.target.value);
+            setShownCount(150);
+            onSearch?.(e.target.value);
+            // What's found starts at the top, wherever the list was scrolled to.
+            e.target.closest(".pop").scrollTop = 0;
             setActive(0);
           }} /></div></div>`}
-        ${filtered.map((o, i) => {
+        ${visible.map((o, i) => {
           const g = o.group && o.group !== lastGroup ? html`<div class="menu-group">${o.group}</div>` : null;
           lastGroup = o.group;
           return html`${g}<button class="menu-item ${i === active ? "active" : ""}" onMouseEnter=${() => setActive(i)} onClick=${() => pick(o)}>
             <span class="check">${o.value === value ? html`<${Icon} n="check" s=${13} w=${2.2} />` : null}</span>
             ${o.swatch && html`<span class="chip-color" style=${{ width: "14px", height: "14px", borderRadius: "4px", background: o.swatch, boxShadow: "inset 0 0 0 1px rgb(var(--ink) / 0.2)" }}></span>`}
-            <span style=${o.font ? { fontFamily: o.font } : null}>${o.label}</span>
+            ${item ? item(o) : html`<span style=${o.font ? { fontFamily: o.font } : null}>${o.label}</span>`}
             ${o.hint && html`<span class="muted">${o.hint}</span>`}
           </button>`;
         })}
+        ${filtered.length > visible.length && html`<button class="menu-item" onClick=${() => setShownCount((c) => Math.min(filtered.length, c + 300))}><span class="check"></span><span class="muted">Show more (${filtered.length - visible.length} remaining)</span></button>`}
         ${!filtered.length && html`<div class="menu-group">No matches</div>`}
       </div>
     <//>`}
@@ -552,7 +730,12 @@ function readRgba(c) {
 }
 const toHex = (r, g, b) => "#" + [r, g, b].map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("");
 /** A colour as the picker writes it: #rrggbb, or rgba() when it's see-through. */
-const toColor = ([r, g, b], a = 1) => (a < 1 ? `rgba(${[r, g, b].map((v) => Math.round(clamp(v, 0, 255))).join(", ")}, ${Math.round(a * 1000) / 1000})` : toHex(r, g, b));
+export const toColor = ([r, g, b], a = 1) => {
+  const c = [r, g, b].map((v) => Math.round(clamp(v, 0, 255)));
+  if (a >= 1) return toHex(...c);
+  // Black at 0% is how a browser writes "no colour", which a fill list leaves out: in this spelling it stays a fill.
+  return a <= 0 && !c.some(Boolean) ? "rgb(0 0 0 / 0)" : `rgba(${c.join(", ")}, ${Math.round(a * 1000) / 1000})`;
+};
 function rgbToHsv([r, g, b]) {
   r /= 255;
   g /= 255;
@@ -579,6 +762,10 @@ const PRESETS = ["#ffffff", "#f4f4f5", "#a1a1aa", "#3f3f46", "#0b0b0d", "#ff5d5d
 // Colour clipboard and eyedropper
 
 let probe;
+const canvas = () => (probe ??= document.createElement("canvas").getContext("2d"));
+const COLOR_CACHE_MAX = 4096;
+const normColorCache = new Map();
+const rgbaColorCache = new Map();
 /**
  * Read any CSS colour someone might paste: "ff5fa2", "#F5A", "rgb(255 95 162)", "hotpink",
  * a quoted value from code… Opaque colours come back as #rrggbb; translucent ones as rgba().
@@ -586,17 +773,41 @@ let probe;
 export function normalizeColor(text) {
   let s = String(text ?? "").trim().replace(/^['"`]+|['"`;,]+$/g, "").trim();
   if (!s || s.length > 64) return null;
-  if (/^[0-9a-f]{3}([0-9a-f]{3})?([0-9a-f]{2})?$/i.test(s)) s = `#${s}`;
-  probe ??= document.createElement("canvas").getContext("2d");
+  const hit = normColorCache.get(s);
+  if (hit !== undefined) return hit;
+  let q = s;
+  if (/^[0-9a-f]{3}([0-9a-f]{3})?([0-9a-f]{2})?$/i.test(q)) q = `#${q}`;
+  canvas();
   // Two different sentinels tell "invalid" (fillStyle unchanged) from a genuine match.
   probe.fillStyle = "#010203";
-  probe.fillStyle = s;
+  probe.fillStyle = q;
   const a = probe.fillStyle;
   probe.fillStyle = "#040506";
-  probe.fillStyle = s;
+  probe.fillStyle = q;
   const b = probe.fillStyle;
-  if (a !== b) return null;
-  return a.startsWith("#") ? a.toLowerCase() : a.replace(/\s+/g, " ");
+  const out = a !== b ? null : a.startsWith("#") ? a.toLowerCase() : a.replace(/\s+/g, " ");
+  if (normColorCache.size >= COLOR_CACHE_MAX) normColorCache.clear();
+  normColorCache.set(s, out);
+  return out;
+}
+
+/** Any CSS colour's red, green, blue and alpha (oklch(), color-mix() and names too), or null. Its tokens must be worked out first. */
+export function rgbaOf(c) {
+  const s = String(c ?? "").trim();
+  if (!s) return null;
+  const hit = rgbaColorCache.get(s);
+  if (hit !== undefined) return hit ? [hit[0], hit[1], hit[2], hit[3]] : null;
+  let out = readRgba(s) ?? readRgba(normalizeColor(s));
+  if (!out) {
+    // Mixed with itself in sRGB, a colour comes back as its sRGB numbers.
+    canvas().fillStyle = "#010203";
+    probe.fillStyle = `color-mix(in srgb, ${s}, ${s})`;
+    const m = /^color\(srgb ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)(?: \/ ([-\d.e]+))?\)$/i.exec(probe.fillStyle);
+    out = m ? [...m.slice(1, 4).map((v) => clamp(Number(v) * 255, 0, 255)), clamp(Number(m[4] ?? 1), 0, 1)] : null;
+  }
+  if (rgbaColorCache.size >= COLOR_CACHE_MAX) rgbaColorCache.clear();
+  rgbaColorCache.set(s, out);
+  return out ? [out[0], out[1], out[2], out[3]] : null;
 }
 
 export const canPickColor = Boolean(native || window.EyeDropper);
@@ -604,8 +815,9 @@ export const canPickColor = Boolean(native || window.EyeDropper);
 /** Sample a colour from anywhere on screen. Resolves to #rrggbb, or null if cancelled. */
 export async function pickScreenColor() {
   try {
-    if (native) return normalizeColor((await native.call("pickColor"))?.hex) || null;
+    // The browser's own eyedropper where there is one (Chromium, Electron); the Swift app's web view asks the Mac's.
     if (window.EyeDropper) return normalizeColor((await new window.EyeDropper().open()).sRGBHex);
+    if (native) return normalizeColor((await native.call("pickColor"))?.hex) || null;
   } catch {
     // Escape / cancelled.
   }
@@ -640,7 +852,20 @@ export function tokenRef(v) {
   return null;
 }
 
-const tokenMap = (tokens) => (tokens instanceof Map ? tokens : new Map((tokens ?? []).map((t) => [t.name, t.value])));
+const EMPTY_TOKEN_MAP = new Map();
+const tokenMapCache = new WeakMap();
+const colorTokensCache = new WeakMap();
+const tokenMap = (tokens) => {
+  if (!tokens) return EMPTY_TOKEN_MAP;
+  if (tokens instanceof Map) return tokens;
+  let m = tokenMapCache.get(tokens);
+  if (!m) {
+    m = new Map();
+    for (let i = 0; i < tokens.length; i++) m.set(tokens[i].name, tokens[i].value);
+    tokenMapCache.set(tokens, m);
+  }
+  return m;
+};
 
 /** Where a list's first comma outside brackets is, or -1. */
 function topComma(s) {
@@ -690,10 +915,37 @@ export function tokenColor(value, tokens) {
   return r ? normalizeColor(r) : null;
 }
 
+/**
+ * A colour and how strong it is, apart: "rgba(255, 0, 0, 0.4)" is #ff0000 at 0.4. A faded token
+ * (color-mix(in srgb, var(--brand) 40%, transparent)) is var(--brand) at 0.4, so it's still the token.
+ */
+export function splitAlpha(value, tokens) {
+  const s = String(value ?? "").trim();
+  const mix = /^color-mix\(\s*in\s+[a-z\d-]+\s*,\s*(var\(.+\))\s+([\d.]+)%\s*,\s*transparent\s*\)$/i.exec(s);
+  if (mix && tokenRef(mix[1])) return { color: mix[1], alpha: clamp(Number(mix[2]) / 100, 0, 1) };
+  if (tokenRef(s)) return { color: s, alpha: 1 };
+  const rgba = rgbaOf(tokens ? resolveVars(s, tokens) : s);
+  return rgba && rgba[3] < 1 ? { color: toHex(...rgba), alpha: rgba[3] } : { color: s, alpha: 1 };
+}
+
+/** The same colour at another strength (0 to 1). A token stays the token. */
+function withAlpha(value, a, tokens) {
+  const { color } = splitAlpha(value, tokens);
+  if (tokenRef(color)) return a >= 1 ? color : `color-mix(in srgb, ${color} ${Math.round(a * 1000) / 10}%, transparent)`;
+  const rgba = rgbaOf(tokens ? resolveVars(color, tokens) : color);
+  return rgba ? toColor(rgba, a) : value;
+}
+export const percent = (a) => `${Math.round(a * 100)}%`;
+
 /** The tokens whose value is a colour (or a var() that comes to one), each with that colour. */
 export function colorTokens(tokens) {
+  if (!tokens?.length) return [];
+  let cached = colorTokensCache.get(tokens);
+  if (cached) return cached;
   const map = tokenMap(tokens);
-  return (tokens ?? []).map((t) => ({ ...t, color: tokenColor(t.value, map) })).filter((t) => t.color);
+  cached = tokens.map((t) => ({ ...t, color: tokenColor(t.value, map) })).filter((t) => t.color);
+  colorTokensCache.set(tokens, cached);
+  return cached;
 }
 
 /** A colour from text: any CSS colour, or with `tokens` one of them (`var(--name)` or `--name`). */
@@ -724,51 +976,79 @@ export async function readClipboardColor(tokens) {
 /**
  * A colour picker. With `tokens` (a board's) it also lists the colour tokens to pick, which it
  * writes as `var(--name)`, and with `onMakeToken(name, colour)` it can make one from the colour.
+ * Its opacity has a slider and a field of its own; `opaque` leaves them out, for a colour that's
+ * drawn solid whatever its alpha.
  */
-export function ColorPicker({ value: given, onChange, tokens, onMakeToken }) {
+export function ColorPicker({ value: given, onChange, tokens, onMakeToken, opaque = false }) {
   // A token shows as the colour it stands for; changing that colour makes it a plain one again.
-  const ref = tokens ? tokenRef(given) : null;
-  const value = ref ? tokenColor(given, tokens) ?? undefined : given;
-  // A see-through colour keeps how see-through it is as its colour is changed here.
-  const rgba = readRgba(value);
-  const alpha = rgba?.[3] ?? 1;
+  // Changing only its opacity keeps the token.
+  const part = splitAlpha(given, tokens);
+  const ref = tokens ? tokenRef(part.color) : null;
+  // A faded token's colour is read from the token itself: mixed down to 0% it comes out black.
+  const own = rgbaOf(tokens ? resolveVars(ref ? part.color : given, tokens) : given);
+  const rgba = own && ref ? [...own.slice(0, 3), own[3] * part.alpha] : own;
+  const hex = rgba && toHex(...rgba);
+  const alpha = ref ? part.alpha : rgba?.[3] ?? 1;
+  const shown = hex ?? given;
   const [hsv, setHsv] = useState(() => rgbToHsv(rgba?.slice(0, 3) ?? [255, 255, 255]));
-  const [text, setText] = useState(value ?? "#ffffff");
+  const [text, setText] = useState(shown ?? "#ffffff");
   const [picking, setPicking] = useState(false);
+  // Where the opacity's handle is while it's dragged: under the pointer, not at the nearest whole percent.
+  const [held, setHeld] = useState(null);
   useEffect(() => {
-    const cur = toHex(...hsvToRgb(...hsv));
-    const next = readRgba(value);
-    if (next && toHex(...next) !== cur) setHsv(rgbToHsv(next.slice(0, 3)));
-    setText(value ?? "");
-  }, [value, given]);
-  const emit = (next, live, a = alpha) => {
+    if (hex && hex !== toHex(...hsvToRgb(...hsv))) setHsv(rgbToHsv(rgba.slice(0, 3)));
+    setText(shown ?? "");
+  }, [hex, given]);
+  // A see-through colour stays as see-through when its colour is changed. One at 0% comes back in
+  // full, or choosing a colour for it would show nothing.
+  const emit = (next, live, a = rgba?.[3] || 1) => {
     setHsv(next);
-    const c = toColor(hsvToRgb(...next), a);
-    setText(c);
-    onChange(c, live);
+    const c = hsvToRgb(...next);
+    setText(toHex(...c));
+    onChange(toColor(c, a), live);
   };
-  /** Apply a colour from outside the picker (paste, eyedropper, typed), with its own alpha. */
+  const fade = (a, live) => {
+    const to = Math.round(clamp(a, 0, 1) * 100) / 100;
+    onChange(ref ? withAlpha(part.color, to, tokens) : toColor(rgba ?? hsvToRgb(...hsv), to), live);
+  };
+  /** Apply a colour from outside the picker (paste, eyedropper, typed): with its own alpha if it has one. */
   const apply = (c) => {
     const v = readRgba(c);
-    if (v) emit(rgbToHsv(v.slice(0, 3)), undefined, v[3]);
+    if (v) emit(rgbToHsv(v.slice(0, 3)), undefined, v[3] < 1 ? v[3] : undefined);
     else {
       setText(c);
       onChange(c);
     }
   };
-  const drag = (el, fn) => (ev) => {
+  const drag = (el, fn, done) => (ev) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
     const r = el.current.getBoundingClientRect();
-    const go = (e) => fn(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1));
+    let lastX = -1;
+    let lastY = -1;
+    const go = (cx, cy) => {
+      const x = clamp((cx - r.left) / (r.width || 1), 0, 1);
+      const y = clamp((cy - r.top) / (r.height || 1), 0, 1);
+      if (x === lastX && y === lastY) return;
+      lastX = x;
+      lastY = y;
+      fn(x, y);
+    };
     // Escape puts back the colour it had before the drag.
     const [hsv0, given0] = [hsv, given];
-    go(ev);
+    go(ev.clientX, ev.clientY);
+    const emit = perFrame(go);
     followDrag({
-      move: go,
+      move: (e) => emit(e.clientX, e.clientY),
+      done: () => {
+        emit.flush();
+        done?.();
+      },
       cancel: () => {
+        emit.cancel();
+        done?.();
         setHsv(hsv0);
-        setText(given0 ?? "");
+        setText(shown ?? "");
         onChange(given0, true);
       },
     });
@@ -781,16 +1061,31 @@ export function ColorPicker({ value: given, onChange, tokens, onMakeToken }) {
   };
   const sv = useRef();
   const hue = useRef();
+  const strip = useRef();
   const [H, Sa, V] = hsv;
+  const solid = toHex(...hsvToRgb(H, Sa, V));
   // A token copies as its var(), so pasting it into another of the board's fields keeps the token.
-  const current = ref ? `var(${ref})` : hexToRgb(value) ? value.toLowerCase() : value;
+  const current = ref || !hexToRgb(given) ? given : given.toLowerCase();
   return html`<div class="cp">
     <div class="cp-sv" ref=${sv} style=${{ background: `hsl(${H}, 100%, 50%)` }} onPointerDown=${drag(sv, (x, y) => emit([H, x, 1 - y], true))}>
-      <div class="cp-dot" style=${{ left: Sa * 100 + "%", top: (1 - V) * 100 + "%", background: toHex(...hsvToRgb(H, Sa, V)) }}></div>
+      <div class="cp-dot" style=${{ left: Sa * 100 + "%", top: (1 - V) * 100 + "%", background: solid }}></div>
     </div>
     <div class="cp-hue" ref=${hue} onPointerDown=${drag(hue, (x) => emit([x * 360, Sa, V], true))}>
       <div class="cp-dot" style=${{ left: (H / 360) * 100 + "%", background: `hsl(${H}, 100%, 50%)` }}></div>
     </div>
+    ${!opaque &&
+    html`<div class="cp-alpha" ref=${strip} role="slider" tabindex="0" aria-label="Opacity" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(alpha * 100)} aria-valuetext=${percent(alpha)} title="Opacity"
+      style=${{ background: `linear-gradient(90deg, transparent, ${solid}), var(--check-sm)` }}
+      onPointerDown=${drag(strip, (x) => (setHeld(x), fade(x, true)), () => setHeld(null))}
+      onKeyDown=${(e) => {
+        const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        e.stopPropagation();
+        fade(alpha + (step * (e.shiftKey ? 10 : 1)) / 100, true);
+      }}>
+      <div class="cp-dot" style=${{ left: (held ?? alpha) * 100 + "%", background: `linear-gradient(${toColor(hsvToRgb(H, Sa, V), alpha)}, ${toColor(hsvToRgb(H, Sa, V), alpha)}), var(--check-sm)` }}></div>
+    </div>`}
     <div class="cp-row">
       ${canPickColor &&
       html`<button class="icon-btn sm cp-tool ${picking ? "on" : ""}" title="Pick a colour from the screen (eyedropper)" onClick=${pick}><${Icon} n="eyedropper" s=${14} /></button>`}
@@ -811,10 +1106,11 @@ export function ColorPicker({ value: given, onChange, tokens, onMakeToken }) {
           const c = readColor(v, tokens);
           if (c) apply(c);
           else {
-            setText(value ?? "");
+            setText(shown ?? "");
             toast({ kind: "warn", title: `“${v.slice(0, 30)}” isn't a colour`, text: tokens ? "Try a hex like #ff5fa2, rgb(255 95 162), or a token's name." : "Try a hex like #ff5fa2, or rgb(255 95 162)." });
           }
         }} />
+      ${!opaque && html`<div class="cp-pct"><${Num} label="" unit="%" title="Opacity" value=${Math.round(alpha * 100)} min=${0} max=${100} placeholder="100" onChange=${(v, live) => fade((v ?? 100) / 100, live)} /></div>`}
       <button class="icon-btn sm cp-tool" title="Copy colour" disabled=${!current} onClick=${() => copyColor(current)}><${Icon} n="copy" s=${14} /></button>
       <button class="icon-btn sm cp-tool" title="Paste a colour (hex, rgb or name)" onClick=${async () => {
         const c = await readClipboardColor(tokens);
@@ -826,7 +1122,7 @@ export function ColorPicker({ value: given, onChange, tokens, onMakeToken }) {
       onMake=${onMakeToken &&
       ((name) => {
         // The colour as the picker has it: a token's own colour, or what's been picked.
-        onMakeToken(name, normalizeColor(value ?? "") ?? toHex(...hsvToRgb(...hsv)));
+        onMakeToken(name, rgba ? toColor(rgba, rgba[3]) : solid);
         onChange(`var(${name})`);
       })} />`}
     <div class="cp-presets">${PRESETS.map((c) => html`<button style=${{ background: c }} title=${c} onClick=${() => emit(rgbToHsv(hexToRgb(c)))}></button>`)}</div>
@@ -881,12 +1177,14 @@ function TokenChips({ tokens, current, onPick, onMake }) {
  * ⌘C / ⌘V work while it has focus. With `tokens` (a board's), a `var(--name)` value shows as the
  * token's name and colour, and the picker offers the tokens (and `onMakeToken`, making one).
  */
-export function ColorButton({ value, onChange, auto = "Auto", allowAuto = true, autoColor, tokens, onMakeToken }) {
+export function ColorButton({ value, onChange, auto = "Auto", allowAuto = true, autoColor, tokens, onMakeToken, opaque = false }) {
   const ref = useRef();
   const [open, setOpen] = useState(false);
   const shown = value || autoColor;
-  const token = tokens ? tokenRef(value) : null;
+  const token = tokens ? tokenRef(splitAlpha(value, tokens).color) : null;
   const swatch = tokens && shown ? resolveVars(shown, tokens).trim() : shown;
+  // A see-through colour reads as its colour and how strong it is.
+  const { color: solid, alpha } = splitAlpha(shown, tokens);
   const paste = async () => {
     const c = await readClipboardColor(tokens);
     if (c) onChange(c);
@@ -921,8 +1219,9 @@ export function ColorButton({ value, onChange, auto = "Auto", allowAuto = true, 
   return html`<div class="color-field" onKeyDown=${keys} onCopy=${onCopy} onPaste=${onPaste}>
     <button class="color-btn ${value ? "" : "auto"}" ref=${ref} onClick=${() => setOpen(!open)}
       title=${token ? (missing ? `There's no token called ${token} on this board` : `var(${token}): ${tokens.find((t) => t.name === token)?.value ?? ""}`) : undefined}>
-      <span class="chip-color" style=${{ background: swatch || "repeating-conic-gradient(#333 0 25%, #222 0 50%) 0 0 / 8px 8px" }}></span>
-      <span class="grow">${token ? html`<span class="cb-token ${missing ? "missing" : ""}">${token.slice(2)}</span>` : value || auto}</span>
+      <span class="chip-color" style=${{ background: (swatch && alpha < 1 ? `linear-gradient(${swatch}, ${swatch}), var(--check-sm)` : swatch) || "repeating-conic-gradient(#333 0 25%, #222 0 50%) 0 0 / 8px 8px" }}></span>
+      <span class="grow">${token ? html`<span class="cb-token ${missing ? "missing" : ""}">${token.slice(2)}</span>` : value ? solid : auto}</span>
+      ${value && !opaque && alpha < 1 && html`<span class="pct">${percent(alpha)}</span>`}
     </button>
     <span class="cf-tools">
       ${shown && html`<button class="icon-btn sm" title=${`Copy ${shown}`} onClick=${() => copyColor(shown)}><${Icon} n="copy" s=${12} /></button>`}
@@ -931,7 +1230,7 @@ export function ColorButton({ value, onChange, auto = "Auto", allowAuto = true, 
   </div>
     ${open &&
     html`<${Popover} anchor=${ref.current} onClose=${() => setOpen(false)} width=${252}>
-      <${ColorPicker} value=${value ?? autoColor} onChange=${onChange} tokens=${tokens} onMakeToken=${onMakeToken} />
+      <${ColorPicker} value=${value ?? autoColor} onChange=${onChange} tokens=${tokens} onMakeToken=${onMakeToken} opaque=${opaque} />
       ${allowAuto &&
       value &&
       html`<div style=${{ padding: "0 6px 6px" }}><button class="btn sm ghost block" onClick=${() => {
