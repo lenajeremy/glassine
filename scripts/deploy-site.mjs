@@ -15,7 +15,12 @@
  * Only the files the list names go up, each checked against the list's SHA-256 first, and each
  * before the list itself, so the list never names a file the bucket hasn't got. A file already there
  * with the same bytes isn't sent again. `--check` only says what's there and what would go up.
+ *
+ * A disk image that macOS would refuse to open ("Apple could not verify … is free of malware")
+ * never goes up: each one must pass Gatekeeper as notarized. 0.18.0 and 0.19.0 went out signed but
+ * not notarized, because they were built without the notarization key (see scripts/build-dmg.mjs).
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -46,6 +51,15 @@ const keyUrl = (name) => `${bucketUrl}/downloads/${encodeURIComponent(name)}`;
 
 const TYPES = { ".dmg": "application/x-apple-diskimage", ".exe": "application/vnd.microsoft.portable-executable", ".json": "application/json" };
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
+// What Gatekeeper says about a disk image someone downloads: null when it opens without a warning.
+const gatekeeper = (file) => {
+  const r = spawnSync("spctl", ["-a", "-vv", "-t", "open", "--context", "context:primary-signature", file], { encoding: "utf8" });
+  if (r.error) throw new Error(`Couldn't ask Gatekeeper about ${path.basename(file)} (${r.error.message}). Release from a Mac.`);
+  const out = `${r.stderr}${r.stdout}`;
+  if (r.status !== 0 || !/source=Notarized/.test(out)) return out.trim().split("\n").slice(1).join(", ") || "rejected";
+  // Stapled, the approval travels inside the file, so it opens without a warning offline too.
+  return spawnSync("xcrun", ["stapler", "validate", file], { encoding: "utf8" }).status === 0 ? null : "notarized, but the ticket isn't stapled to it";
+};
 
 /** What the bucket has under that name: its MD5 (R2's ETag for a file sent in one piece), or null. */
 async function there(name) {
@@ -80,6 +94,10 @@ for (const [id, build] of builds) {
   const bytes = readFileSync(file);
   const sha = createHash("sha256").update(bytes).digest("hex");
   if (build.sha256 && sha !== build.sha256) throw new Error(`${build.file} isn't the build the list describes (its SHA-256 is ${sha}, the list's ${build.sha256}).`);
+  if (build.file.endsWith(".dmg")) {
+    const problem = gatekeeper(file);
+    if (problem) throw new Error(`${build.file} isn't notarized, so macOS would refuse to open it (${problem}). Build it again with the notarization key (SCREENSHOTTER_NOTARY_KEY, _KEY_ID and _ISSUER, see scripts/build-dmg.mjs), or notarize this one: xcrun notarytool submit <dmg> --wait, then xcrun stapler staple <dmg>, and update its sha256 in the list.`);
+  }
   const have = await there(build.file);
   if (have === createHash("md5").update(bytes).digest("hex")) {
     console.log(`${build.file}: already there (${mb(bytes.length)})`);

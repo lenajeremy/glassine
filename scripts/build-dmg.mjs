@@ -126,7 +126,7 @@ writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 const mb = (bytes / 1024 / 1024).toFixed(1);
 console.log(`\n✓ ${path.relative(root, dmg)} (${mb} MB, ${state}), copied to site/downloads/${siteArchFile}`);
 if (identity && state === "signed") {
-  console.log("  Not notarized: macOS will still warn people who download it. To notarize, either:");
+  console.log("  Not notarized: macOS refuses to open it on other Macs (\"Apple could not verify…\"), and scripts/deploy-site.mjs won't release it. To notarize, either:");
   console.log("    name a notarytool profile you've already saved: SCREENSHOTTER_NOTARY_PROFILE=<name> npm run app:dmg");
   console.log("    use an App Store Connect API key: SCREENSHOTTER_NOTARY_KEY=<AuthKey_….p8> SCREENSHOTTER_NOTARY_KEY_ID=<id> SCREENSHOTTER_NOTARY_ISSUER=<issuer> npm run app:dmg");
   console.log("    or save a profile: xcrun notarytool store-credentials screenshotter --apple-id <your Apple ID> --team-id " + (/\(([A-Z0-9]{10})\)$/.exec(identity)?.[1] ?? "<TEAMID>"));
